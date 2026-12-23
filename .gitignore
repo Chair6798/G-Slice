@@ -1,0 +1,12 @@
+.godot/
+*.import.tmp
+scripts/debug/
+android/build/build/
+android/build/.gradle/
+android/build/src/main/assets/
+addons/godot-vlc/bin/
+android/build/libs/debug/arm64-v8a/libgodot_vlc.so
+android/build/libs/debug/arm64-v8a/libvlc.so
+android/build/libs/*/godot-lib.template_*.aar
+*.apk
+mods/
