@@ -28,6 +28,14 @@ func next_generation() -> void:
 			_used.erase(k)
 	_gen += 1
 
+## Drops all cached texture/JSON references immediately on non-retry state switches so freed
+## states' GPU textures are released right away instead of lingering for another state.
+func flush_unused() -> void:
+	_tex_cache.clear()
+	_json_cache.clear()
+	_used.clear()
+	_gen += 1
+
 ## Splits "lib:path" into [lib, path]. "default" maps to "preload".
 func split_lib(asset_path: String) -> Array:
 	var idx := asset_path.find(":")

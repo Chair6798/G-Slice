@@ -42,7 +42,7 @@ func _ready() -> void:
 		var f: Dictionary = title_text.anims["idle"]["frames"][0]
 		title_text.offset = (f["bounds"] as Rect2).position
 	add_child(title_text)
-	var ver := MenuBase.make_label("FNF Godot v23 (V-Slice port) - Godot " + Engine.get_version_info()["string"], 16)
+	var ver := MenuBase.make_label("FNF Godot v24 (V-Slice port) - Godot " + Engine.get_version_info()["string"], 16)
 	ver.position = Vector2(8, vs().y - 24)
 	add_child(ver)
 	var modline := MenuBase.make_label("Mods: %d  -  %s" % [Paths.mods.size(), Paths.mods_root()], 14)

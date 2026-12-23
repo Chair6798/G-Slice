@@ -5,6 +5,33 @@ extends RefCounted
 static var play_state: Node = null     # current PlayState (set by PlayState)
 static var flxg: FlxGShim = null       # singleton FlxGShim (for PlayState signals dispatch)
 static var log_on := OS.get_cmdline_user_args().has("--hxlog")
+static var _tracked_nodes: Array = []  # HScript-created Nodes; orphan ones are freed on state switch
+
+static func track_node(n: Node) -> void:
+	if n != null:
+		_tracked_nodes.append(n)
+
+## Frees any HScript-created Node that is not inside the SceneTree after a state switch,
+## preventing orphan FunkinSprite/HxGroupNode instances from pinning textures in VRAM forever.
+static func sweep_orphan_nodes() -> void:
+	if _tracked_nodes.is_empty():
+		return
+	var keep: Array = []
+	var orphans: Array = []
+	for n in _tracked_nodes:
+		if n == null or not is_instance_valid(n):
+			continue
+		if n.is_inside_tree():
+			keep.append(n)
+		else:
+			orphans.append(n)
+	_tracked_nodes = keep
+	for n in orphans:
+		if is_instance_valid(n) and not n.is_inside_tree() and n.get_parent() == null:
+			n.free()
+	for n in orphans:
+		if is_instance_valid(n) and not n.is_inside_tree():
+			n.free()
 
 static func install() -> void:
 	var G := HxBridge
@@ -65,6 +92,12 @@ static func cleanup_playstate() -> void:
 	if flxg != null:
 		flxg.signals.preUpdate.removeAll()
 		flxg.signals.postUpdate.removeAll()
+		if flxg._state_shim != null:
+			flxg._state_shim.node = null
+			flxg._state_shim._sub = null
+	var _psc = HxBridge.globals.get("PlayState", null)
+	if _psc is PlayStateClass:
+		_psc._shim = null
 	var _cc = HxBridge.globals.get("Conductor", null)
 	if _cc != null:
 		if _cc._beat_hit != null: _cc._beat_hit.removeAll()
@@ -874,6 +907,7 @@ static func write_any(obj, name: String, v) -> void:
 class StdShim extends Shim:
 	func hx_type_name() -> String: return "Std"
 	const SPRITE_LIKE := ["FlxSprite", "FlxObject", "FlxBasic", "FunkinSprite"]
+	const STATE_LIKE := ["PlayState", "PlayState.instance", "OptionsState", "MainMenuState", "StoryMenuState", "FreeplayState", "TitleState", "ResultState", "CharSelectSubState", "LatencyState", "ModsState", "CreditsState"]
 	## Std.isOfType(value, Class): compares the value's (script or shim) class chain with the class name.
 	static func is_of_type(v, t) -> bool:
 		if v == null or t == null:
@@ -907,6 +941,12 @@ class StdShim extends Shim:
 			names.append(v.get_class())
 		if names.has(tn):
 			return true
+		if tn == "PlayState" and names.has("PlayState.instance"):
+			return true
+		if (tn == "MusicBeatState" or tn == "FlxState"):
+			for n in names:
+				if STATE_LIKE.has(n):
+					return true
 		if SPRITE_LIKE.has(tn):
 			for n in names:
 				if n in ["FlxSprite", "FunkinSprite", "FlxAtlasSprite", "FlxText", "FunkinText", "BaseCharacter", "Bopper", "StageProp", "FlxBackdrop"]:
@@ -921,7 +961,7 @@ class StdShim extends Shim:
 			"string": return HxInterp.to_str(v)
 			"random": return randi() % maxi(1, int(HxApi.num(v, 1)))
 			"isOfType": return StdShim.is_of_type(v, a[1] if a.size() > 1 else null)
-			"downcast": return v
+			"downcast": return v if StdShim.is_of_type(v, a[1] if a.size() > 1 else null) else null
 		HxBridge.warn("unsupported call Std.%s()" % name)
 		return null
 
@@ -1053,6 +1093,7 @@ class FlxGradientShim extends Shim:
 		var img := _build_image(w, h, cols, int(HxApi.num(chunkSize, 1)), HxApi.num(rotation, 90.0), bool(interpolate))
 		var tex := ImageTexture.create_from_image(img)
 		var s := FunkinSprite.new()
+		HxApi.track_node(s)
 		s.static_frame = {"name": "gradient", "cmds": [[tex, Rect2(Vector2.ZERO, Vector2(w, h)), Transform2D.IDENTITY, Color.WHITE]], "size": Vector2(w, h)}
 		s.flx_graphic_size = Vector2(w, h)
 		s.queue_redraw()
@@ -1111,14 +1152,29 @@ class SpriteShim extends Shim:
 		sh.animation.owner = sh
 		s.set_meta("hx_shim", sh)
 		return sh
+	func _detach() -> void:
+		if animation != null:
+			animation.owner = null
+			animation._cur.owner = null
+			animation.onFinish = null
+			animation.onFrameChange = null
+			animation._finish_cb = null
+			animation._cb_frame = null
+		shader_obj = null
+		cam_list.clear()
+		extra.clear()
+		_vecs.clear()
+		spr = null
 	static func make_new(args: Array) -> SpriteShim:
 		var s := FunkinSprite.new()
+		HxApi.track_node(s)
 		var sh := SpriteShim.wrap(s)
 		sh.hx_super_new(args)
 		return sh
 	## new FlxBackdrop(graphic, repeatAxes = XY, spacingX = 0, spacingY = 0)
 	static func make_backdrop(args: Array) -> SpriteShim:
 		var b = load("res://scripts/graphics/BackdropSprite.gd").new()
+		HxApi.track_node(b)
 		var axes := int(HxApi.arg(args, 1, 0x11))
 		b.repeat_x = (axes & 0x01) != 0
 		b.repeat_y = (axes & 0x10) != 0
@@ -2493,6 +2549,7 @@ class TextShim extends SpriteShim:
 	var _letter_spacing := 0.0
 	static func make_text(args: Array) -> TextShim:
 		var s := HxTextSprite.new()
+		HxApi.track_node(s)
 		var sh := TextShim.new()
 		sh.spr = s
 		sh.t = s

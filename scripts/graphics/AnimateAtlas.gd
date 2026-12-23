@@ -19,6 +19,11 @@ static func next_generation() -> void:
 			_used.erase(k)
 	_gen += 1
 
+static func flush_unused() -> void:
+	_cache.clear()
+	_used.clear()
+	_gen += 1
+
 var _is_cached := false
 var dir := ""
 var sprites := {}        # sprite name -> [tex, region, base_xform]

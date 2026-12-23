@@ -41,10 +41,22 @@ func switch_state(state_script: String, params := {}, fade := true) -> void:
 		current.queue_free()
 		current = null
 		await get_tree().process_frame
+	var same_play_retry := (
+		current_script == state_script
+		and state_script.ends_with("PlayState.gd")
+		and str(current_params.get("song", "")) == str(params.get("song", ""))
+		and str(current_params.get("variation", "")) == str(params.get("variation", ""))
+	)
+	HxApi.sweep_orphan_nodes()
 	Paths.clear_active_mod_priority()
-	SparrowAtlas.next_generation()
-	AnimateAtlas.next_generation()
-	Paths.next_generation()
+	if same_play_retry:
+		SparrowAtlas.next_generation()
+		AnimateAtlas.next_generation()
+		Paths.next_generation()
+	else:
+		SparrowAtlas.flush_unused()
+		AnimateAtlas.flush_unused()
+		Paths.flush_unused()
 	current_script = state_script
 	current_params = params
 	var scr: Script = load(state_script)

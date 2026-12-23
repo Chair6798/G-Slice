@@ -27,7 +27,7 @@ static func install() -> void:
 	var strum := QuietShim.new("Strumline")
 	strum.props = {"KEY_COUNT": 4, "STRUMLINE_SIZE": 104, "NOTE_SPACING": 112, "INITIAL_OFFSET": -0.275 * 104, "STRUMLINE_Y_OFFSET": 24}
 	G.register_global("Strumline", strum)
-	for type_name in ["FlxSprite", "StageProp", "BaseCharacter", "Bopper", "FlxAtlasSprite", "FlxSpriteElement", "MusicBeatState", "FreeplayState", "StoryMenuState", "MainMenuState", "TitleState", "OptionsState", "PreferencesMenu", "OptionsMenu", "ResultState", "StickerSubState", "MusicBeatSubState", "CharSelectSubState", "LatencyState"]:
+	for type_name in ["FlxSprite", "StageProp", "BaseCharacter", "Bopper", "FlxAtlasSprite", "FlxSpriteElement", "MusicBeatState", "FreeplayState", "StoryMenuState", "MainMenuState", "TitleState", "OptionsState", "PreferencesMenu", "OptionsMenu", "ResultState", "CreditsState", "StickerSubState", "MusicBeatSubState", "CharSelectSubState", "LatencyState"]:
 		G.register_global(type_name, QuietShim.new(type_name))  # class names used as values (recycle / Std.isOfType)  # class used as a value (group.recycle(FlxSprite, ...))
 	G.register_global("PageName", {"Options": "options", "Preferences": "preferences", "Controls": "controls", "Colors": "colors", "Latency": "latency", "OPTIONS": "options", "PREFERENCES": "preferences", "CONTROLS": "controls", "COLORS": "colors", "LATENCY": "latency"})
 	G.register_global("FlxTimer", FlxTimerStatics.new())
@@ -125,6 +125,7 @@ static func make_host(base: String, args: Array) -> Object:
 	match base:
 		"FunkinSprite", "FlxSprite", "FlxAtlasSprite", "FlxAnimate", "FunkinAnimate", "Bopper":
 			var n := HxSpriteNode.new()
+			HxApi.track_node(n)
 			var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(n)
 			sh.atlas_mode = base != "FunkinSprite" and base != "FlxSprite" and base != "Bopper"
 			if base == "Bopper":
@@ -142,6 +143,7 @@ static func make_host(base: String, args: Array) -> Object:
 
 static func make_tiled(a: Array):
 	var n := HxSpriteNode.new()
+	HxApi.track_node(n)
 	var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(n)
 	n.load_image(str(a[0]) if a.size() > 0 else "")
 	n.tile_size = Vector2(HxApi.arg(a, 1, 1280), HxApi.arg(a, 2, 720))
@@ -221,6 +223,7 @@ class GroupShim extends Shim:
 	var gy := 0.0
 	func _init() -> void:
 		node = HxGroupNode.new()
+		HxApi.track_node(node)
 		node.shim = self
 	func hx_type_name() -> String: return "FlxTypedSpriteGroup"
 	func hx_bind_script(inst) -> void: node.hx_inst = inst
@@ -389,6 +392,7 @@ class ABotVisShim extends GroupShim:
 			sum_x += float(px[i])
 			sum_y += float(py[i])
 			var n := HxSpriteNode.new()
+			HxApi.track_node(n)
 			n.name = "viz%d" % (i + 1)
 			n.world_pos = Vector2(sum_x, sum_y)
 			n.position = n.world_pos
@@ -2455,6 +2459,7 @@ class NoteSpriteShim extends HxApi.SpriteShim:
 	var handledMiss := false
 	static func make(args: Array) -> NoteSpriteShim:
 		var s := FunkinSprite.new()
+		HxApi.track_node(s)
 		var sh := NoteSpriteShim.new()
 		sh.spr = s
 		sh.animation = HxApi.AnimShim.new()
@@ -2495,6 +2500,7 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 	var _bitmap = null
 	static func make(args: Array) -> FunkinVideoSpriteShim:
 		var s := FunkinSprite.new()
+		HxApi.track_node(s)
 		var sh := FunkinVideoSpriteShim.new()
 		sh.spr = s
 		sh.animation = HxApi.AnimShim.new()

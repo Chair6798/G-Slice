@@ -151,6 +151,18 @@ func _init_hx_environment() -> void:
 	if not mods.is_empty():
 		HxBridge.dispatch(mods, "onStateChangeEnd", {"targetState": _hx_state_shim})
 
+func _exit_tree() -> void:
+	if _hx_codex != null:
+		_hx_codex.pages.clear()
+		_hx_codex.state = null
+	if _hx_options_page != null:
+		_hx_options_page.state = null
+	if _hx_prefs_page != null:
+		_hx_prefs_page.state = null
+	if _hx_state_shim != null:
+		_hx_state_shim.state = null
+		_hx_state_shim.optionsCodex = null
+
 func get_hx_state_shim():
 	return _hx_state_shim
 

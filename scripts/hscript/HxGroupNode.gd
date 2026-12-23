@@ -11,3 +11,11 @@ func _process(delta: float) -> void:
 		shim._on_process(delta)
 	if hx_inst != null and HxInterp.find_method(hx_inst.cls, "update") != null:
 		hx_inst.call_hx("update", [delta])
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		if shim != null:
+			shim.members.clear()
+			shim.node = null
+			shim = null
+		hx_inst = null

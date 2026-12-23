@@ -307,6 +307,14 @@ func _exit_tree() -> void:
 			el_spr.queue_free()
 	_attached_elements.clear()
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		if has_meta("hx_shim"):
+			var sh = get_meta("hx_shim")
+			remove_meta("hx_shim")
+			if sh != null and sh.has_method("_detach"):
+				sh._detach()
+
 func apply_motion(delta: float) -> void:
 	if acceleration != Vector2.ZERO:
 		velocity += acceleration * delta

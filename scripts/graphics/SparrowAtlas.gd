@@ -17,6 +17,11 @@ static func next_generation() -> void:
 			_used.erase(k)
 	_gen += 1
 
+static func flush_unused() -> void:
+	_cache.clear()
+	_used.clear()
+	_gen += 1
+
 var texture: Texture2D
 var frames: Array = []   # Array[Dictionary]
 
