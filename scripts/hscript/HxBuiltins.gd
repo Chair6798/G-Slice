@@ -58,10 +58,16 @@ static func array_method(it: HxInterp, arr: Array, name: String, a: Array, ln: i
 			return false
 		"contains": return _find(arr, a[0]) >= 0
 		"indexOf": return _find(arr, a[0])
+		"lastIndexOf":
+			var from_i: int = mini(arr.size() - 1, int(a[1])) if a.size() > 1 and a[1] != null else arr.size() - 1
+			for j in range(from_i, -1, -1):
+				if HxInterp.eq(arr[j], a[0]): return j
+			return -1
 		"join": return HxInterp.to_str_array(arr, str(a[0]) if a.size() > 0 else ",")
 		"copy": return arr.duplicate()
 		"concat": return arr + (a[0] as Array if a.size() > 0 and a[0] is Array else [])
 		"reverse": arr.reverse(); return null
+		"clear": arr.clear(); return null
 		"slice":
 			var st := int(a[0])
 			var en := int(a[1]) if a.size() > 1 and a[1] != null else arr.size()

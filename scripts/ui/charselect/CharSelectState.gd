@@ -382,6 +382,7 @@ func _switch_char(s: FunkinSprite, pid: String, slide := true) -> void:
 		return
 	_chill_path[s] = pid
 	_load_label_atlas(s, a)
+	Paths.evict_unreferenced_textures()
 	_play(s, "slidein" if slide else "idle", true)
 
 func _play(s: FunkinSprite, anim: String, force := true) -> void:
@@ -420,6 +421,7 @@ func _switch_gf(pid: String) -> void:
 			_gf_path = ""
 			return
 		_load_label_atlas(gf_chill, AnimateAtlas.get_atlas(full))
+		Paths.evict_unreferenced_textures()
 	_play(gf_chill, "idle")
 
 func _on_gf_finished(_anim: String) -> void:
@@ -1071,7 +1073,7 @@ func _wrap_cursor() -> void:
 # ---------------------------------------------------------------- per frame
 func _process(delta: float) -> void:
 	# hold-to-repeat (spamOnStep at the music's step rate)
-	if allow_input and not pressed_select:
+	if allow_input and not pressed_select and not DebugConsole.is_open:
 		for a in _hold.keys():
 			if Input.is_action_pressed(a):
 				_hold[a] += delta

@@ -562,7 +562,7 @@ func _init_scripts() -> void:
 		sg = HxBridge.create("song", song_id, song_host)
 	# Module scripts (mods' scripts/modules/*.hxc, `extends Module`): persistent singletons (V-Slice ModuleHandler)
 	# so state like CharacterResetHandler.currentCharacterData survives song restarts.
-	var mods_list := HxBridge.get_all_modules()
+	var mods_list := HxBridge.get_all_modules("PlayState")
 	# PlayState.dispatchEvent order: Module, Song, (Events), NoteKinds, Stage, Conversation, Characters.
 	for mi in mods_list:
 		hx_scripts.append(mi)
@@ -1251,6 +1251,15 @@ func _handle_event(e: SongEventData) -> void:
 						sl.scroll_speed = target_speed
 					else:
 						_apply_ease(create_tween(), str(e.get_string("ease", "linear")), str(e.get_string("easeDir", ""))).tween_property(sl, "scroll_speed", target_speed, dur)
+		"SetTargetBopSpeed":
+			var tgt := str(e.get_string("target", "girlfriend")).to_lower()
+			var rate: float = e.get_float("rate", 1.0)
+			if tgt == "girlfriend" or tgt == "gf" or tgt == "all":
+				if gf: gf.dance_every = maxf(0.25, rate)
+			if tgt == "boyfriend" or tgt == "bf" or tgt == "all":
+				if bf: bf.dance_every = maxf(0.25, rate)
+			if tgt == "dad" or tgt == "opponent" or tgt == "all":
+				if dad: dad.dance_every = maxf(0.25, rate)
 		_:
 			print("[PlayState] Unhandled song event: ", e.event_kind, " ", e.value)
 

@@ -86,14 +86,23 @@ func confirm() -> void:
 		2: exit_requested.emit()
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Enter/Esc are also bound to "pause" in PlayState. _unhandled_input reaches this menu
+	# before PlayState, and confirming Resume clears PlayState.paused synchronously, so the
+	# same key press must be marked handled or PlayState would instantly re-open the pause.
 	if event.is_action_pressed("menu_up"):
 		change(-1)
+		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("menu_down"):
 		change(1)
+		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("accept"):
+		var vp := get_viewport()
 		confirm()
+		vp.set_input_as_handled()
 	elif event.is_action_pressed("back"):
+		var vp := get_viewport()
 		resume_requested.emit()
+		vp.set_input_as_handled()
 	elif event is InputEventScreenTouch:
 		if event.pressed:
 			_touch_start = event.position

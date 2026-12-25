@@ -1,4 +1,4 @@
-package com.maksimrossiev.fnfgodot;
+package com.chair.fnfgodot;
 
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;

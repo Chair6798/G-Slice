@@ -24,6 +24,14 @@ static func flush_unused() -> void:
 	_used.clear()
 	_gen += 1
 
+## Drops cached atlases whose only remaining reference is this cache (refcount <= 2 with local var).
+static func evict_unreferenced() -> void:
+	for k in _cache.keys():
+		var v = _cache[k]
+		if v == null or (v is RefCounted and v.get_reference_count() <= 2):
+			_cache.erase(k)
+			_used.erase(k)
+
 var _is_cached := false
 var dir := ""
 var sprites := {}        # sprite name -> [tex, region, base_xform]

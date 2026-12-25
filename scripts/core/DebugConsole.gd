@@ -80,6 +80,15 @@ class _ConsoleLogger extends Logger:
 var is_open := false
 var _keep_open_once := false
 
+## Input gate: a plain Node kept as the LAST child of the root viewport, so it receives
+## _input() before every other node. While the console is open it takes every keyboard
+## event first, feeds it to the command LineEdit itself and marks it handled, so no game
+## state (_input / _unhandled_input) ever sees keyboard input while the console is open.
+var _input_gate: Node = null
+## InputMap events removed while the console is open, so polling code
+## (Input.is_action_pressed / is_action_just_pressed) cannot react to keyboard keys either.
+var _suspended_action_events := {}
+
 var _logger: _ConsoleLogger = null
 var _boot_ms := 0
 var _entries: Array = []   # {t: int, lvl: int, msg: String}
@@ -126,6 +135,9 @@ func _exit_tree() -> void:
 	if _logger != null:
 		OS.remove_logger(_logger)
 		_logger = null
+	if _input_gate != null and is_instance_valid(_input_gate):
+		_input_gate.queue_free()
+		_input_gate = null
 
 func _ready() -> void:
 	layer = 120
@@ -134,6 +146,7 @@ func _ready() -> void:
 	_build_ui()
 	_build_fps_overlay()
 	_layout_ui()
+	_install_input_gate()
 	if not get_viewport().size_changed.is_connected(_layout_ui):
 		get_viewport().size_changed.connect(_layout_ui)
 	_append_entry(Level.INFO, "Debug Console ready. Double-tap '>_' or press ~ / Esc. Type 'help' for commands.")
@@ -166,6 +179,8 @@ func open() -> void:
 	if is_open:
 		return
 	is_open = true
+	_suspend_keyboard_actions()
+	_keep_gate_on_top()
 	_backdrop.visible = true
 	_panel.visible = true
 	_corner_btn.add_theme_stylebox_override("panel", _corner_style_open)
@@ -177,13 +192,16 @@ func open() -> void:
 		ps.hitbox.release_all()
 	_drain_logger()
 	_rebuild_log_view()
-	if not Save.use_touch():
-		_cmd_input.grab_focus()
+	# Always focus the command field (desktop and touch devices) so reopening the console
+	# keeps typing / virtual-keyboard editing bound to the LineEdit.
+	_focus_cmd_input()
+	_focus_cmd_input.call_deferred()
 
 func close() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_restore_keyboard_actions()
 	_backdrop.visible = false
 	_panel.visible = false
 	_log_drag_idx = -1
@@ -586,6 +604,7 @@ func get_log_count() -> int:
 
 # ================================================================== logging core
 func _process(_delta: float) -> void:
+	_keep_gate_on_top()
 	_tick_fps(_delta)
 	_tick_wait_timers()
 	_tick_reg_timers()
@@ -920,6 +939,182 @@ func _on_cmd_submitted(text: String) -> void:
 	_cmd_input.text = ""
 	if s != "":
 		run_command(s)
+
+
+# ================================================================== keyboard isolation
+class _InputGate extends Node:
+	var console = null
+
+	func _input(event: InputEvent) -> void:
+		if console != null and is_instance_valid(console):
+			console._gate_input(event)
+
+func _install_input_gate() -> void:
+	if _input_gate != null and is_instance_valid(_input_gate):
+		return
+	var gate := _InputGate.new()
+	gate.name = "DebugConsoleInputGate"
+	gate.console = self
+	_input_gate = gate
+	get_tree().root.add_child.call_deferred(gate)
+
+func _keep_gate_on_top() -> void:
+	if _input_gate == null or not is_instance_valid(_input_gate) or not _input_gate.is_inside_tree():
+		return
+	var root := get_tree().root
+	if _input_gate.get_parent() != root:
+		return
+	if _input_gate.get_index() != root.get_child_count() - 1:
+		root.move_child(_input_gate, -1)
+
+func _focus_cmd_input() -> void:
+	if not is_open or _cmd_input == null or not is_instance_valid(_cmd_input):
+		return
+	if not _cmd_input.is_visible_in_tree():
+		return
+	_cmd_input.grab_focus()
+	if not _cmd_input.is_editing():
+		_cmd_input.edit()
+
+## Called by the input gate before any other node sees the event.
+func _gate_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if not (event is InputEventKey):
+		return
+	var k := event as InputEventKey
+	var vp := get_viewport()
+	if k.pressed and not k.echo:
+		if k.keycode == KEY_QUOTELEFT or k.physical_keycode == KEY_QUOTELEFT:
+			toggle()
+			vp.set_input_as_handled()
+			return
+		if k.keycode == KEY_ESCAPE:
+			close()
+			vp.set_input_as_handled()
+			return
+	if k.pressed and (k.keycode == KEY_UP or k.keycode == KEY_DOWN) and not _history.is_empty() \
+			and _cmd_input != null and _cmd_input.has_focus():
+		if k.keycode == KEY_UP:
+			_history_idx = maxi(0, _history_idx - 1) if _history_idx >= 0 else _history.size() - 1
+			_cmd_input.text = _history[_history_idx]
+		else:
+			_history_idx = mini(_history.size(), _history_idx + 1) if _history_idx >= 0 else _history.size()
+			_cmd_input.text = "" if _history_idx >= _history.size() else _history[_history_idx]
+		_cmd_input.caret_column = _cmd_input.text.length()
+		vp.set_input_as_handled()
+		return
+	# Everything else goes to the command field (typing, Backspace, Delete, caret moves...)
+	# and is then swallowed so the game underneath never reacts.
+	if _cmd_input != null and is_instance_valid(_cmd_input) and _cmd_input.has_focus():
+		_feed_key_to_cmd(k)
+	vp.set_input_as_handled()
+
+func _delete_cmd_selection() -> bool:
+	if not _cmd_input.has_selection():
+		return false
+	var a := _cmd_input.get_selection_from_column()
+	var b := _cmd_input.get_selection_to_column()
+	_cmd_input.deselect()
+	_cmd_input.delete_text(a, b)
+	_cmd_input.caret_column = a
+	return true
+
+func _feed_key_to_cmd(k: InputEventKey) -> void:
+	if not k.pressed:
+		return
+	var le := _cmd_input
+	var ctrl := k.ctrl_pressed or k.meta_pressed
+	var code := k.keycode if k.keycode != KEY_NONE else k.physical_keycode
+	match code:
+		KEY_ENTER, KEY_KP_ENTER:
+			_on_cmd_submitted(le.text)
+			return
+		KEY_BACKSPACE:
+			if ctrl:
+				if not _delete_cmd_selection():
+					var c := le.caret_column
+					var start := c
+					var t := le.text
+					while start > 0 and t[start - 1] == " ":
+						start -= 1
+					while start > 0 and t[start - 1] != " ":
+						start -= 1
+					le.delete_text(start, c)
+					le.caret_column = start
+			elif not _delete_cmd_selection() and le.caret_column > 0:
+				var bc := le.caret_column
+				le.delete_text(bc - 1, bc)
+				le.caret_column = bc - 1
+			return
+		KEY_DELETE:
+			if not _delete_cmd_selection() and le.caret_column < le.text.length():
+				le.delete_char_at_caret()
+			return
+		KEY_LEFT:
+			if le.has_selection() and not k.shift_pressed:
+				le.caret_column = le.get_selection_from_column()
+				le.deselect()
+			else:
+				le.caret_column = maxi(0, le.caret_column - 1)
+			return
+		KEY_RIGHT:
+			if le.has_selection() and not k.shift_pressed:
+				le.caret_column = le.get_selection_to_column()
+				le.deselect()
+			else:
+				le.caret_column = mini(le.text.length(), le.caret_column + 1)
+			return
+		KEY_HOME:
+			le.caret_column = 0
+			return
+		KEY_END:
+			le.caret_column = le.text.length()
+			return
+		KEY_UP, KEY_DOWN, KEY_TAB, KEY_ESCAPE:
+			return
+	if ctrl:
+		if code == KEY_A:
+			le.select_all()
+		elif code == KEY_V:
+			var clip := DisplayServer.clipboard_get()
+			if clip != "":
+				_delete_cmd_selection()
+				le.insert_text_at_caret(clip.replace("\n", " ").replace("\r", ""))
+		elif code == KEY_C or code == KEY_X:
+			if le.has_selection():
+				DisplayServer.clipboard_set(le.get_selected_text())
+				if code == KEY_X:
+					_delete_cmd_selection()
+		elif code == KEY_U:
+			le.text = ""
+		return
+	if k.unicode >= 32 and k.unicode != 127:
+		_delete_cmd_selection()
+		le.insert_text_at_caret(String.chr(k.unicode))
+
+## Remove keyboard key bindings from every input action while the console is open so code
+## that polls Input.is_action_*() cannot react to typing. Restored on close.
+func _suspend_keyboard_actions() -> void:
+	if not _suspended_action_events.is_empty():
+		return
+	for action in InputMap.get_actions():
+		var removed: Array = []
+		for ev in InputMap.action_get_events(action):
+			if ev is InputEventKey:
+				removed.append(ev)
+		for ev in removed:
+			InputMap.action_erase_event(action, ev)
+		if not removed.is_empty():
+			_suspended_action_events[action] = removed
+
+func _restore_keyboard_actions() -> void:
+	for action in _suspended_action_events.keys():
+		if not InputMap.has_action(action):
+			continue
+		for ev in _suspended_action_events[action]:
+			InputMap.action_add_event(action, ev)
+	_suspended_action_events.clear()
 
 # ================================================================== input & touch isolation
 func _handle_corner_press() -> void:

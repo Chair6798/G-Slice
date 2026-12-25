@@ -242,7 +242,7 @@ func _process(delta: float) -> void:
 			_score_label.text = str(int(round(_shown_score)))
 	if _char and _char.finished and fmod(_elapsed, 1.2) < delta:
 		_char.dance(true)
-	if _elapsed > 0.35 and (Input.is_action_just_pressed("ui_accept") or Input.is_action_just_pressed("ui_cancel")):
+	if _elapsed > 0.35 and not DebugConsole.is_open and (Input.is_action_just_pressed("ui_accept") or Input.is_action_just_pressed("ui_cancel")):
 		_continue()
 
 func _input(event: InputEvent) -> void:

@@ -38,6 +38,9 @@ var _packs := {}               # note style id -> {"frames": [dir -> Array of fr
 var _main_pack: Dictionary = {}
 var kind_styles := {}          # note kind -> NoteStyle (NoteKind.noteStyleId), e.g. Tricky's hellNote fire notes
 var _strum_shift: Array = [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]
+## Extra per-lane x offsets (strumline-local px) applied by scripts that move strums, e.g. Vs. Vamp's
+## MiddleNote spreading left/down and up/right apart for its middle arrow. Notes/holds/splashes follow.
+var script_lane_dx: Array = [0.0, 0.0, 0.0, 0.0]
 
 # V-Slice geometry (Strumline/StrumlineNote): a strum's hitbox top-left is getXPos + INITIAL_OFFSET + style offsets and
 # its size is the scaled first static frame; the funkin style puts that centre at (52.6, 82.6) = our lane centre.
@@ -141,7 +144,7 @@ func _layout() -> void:
 		covers[i].scale = Vector2(strum_scale, strum_scale)
 
 func lane_center(i: int) -> Vector2:
-	return Vector2((i * NOTE_SPACING * spacing_scale + STRUMLINE_SIZE / 2.0) * strum_scale + (split_gap if i >= KEY_COUNT / 2 else 0.0),
+	return Vector2((i * NOTE_SPACING * spacing_scale + STRUMLINE_SIZE / 2.0) * strum_scale + (split_gap if i >= KEY_COUNT / 2 else 0.0) + float(script_lane_dx[i]),
 		STRUMLINE_SIZE / 2.0 * strum_scale)
 
 ## Visual span from the left edge of lane 0 to the right edge of lane 3 (the old

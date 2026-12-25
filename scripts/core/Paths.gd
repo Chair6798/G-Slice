@@ -36,6 +36,21 @@ func flush_unused() -> void:
 	_used.clear()
 	_gen += 1
 
+## Drops cached textures whose only remaining strong reference is _tex_cache (refcount <= 2 with local var).
+func evict_unreferenced() -> void:
+	for k in _tex_cache.keys():
+		var v = _tex_cache[k]
+		if v == null or (v is RefCounted and v.get_reference_count() <= 2):
+			_tex_cache.erase(k)
+			_used.erase(k)
+
+## Evicts unreferenced atlases first so their texture refs drop, then evicts unreferenced GPU textures.
+## Safe to call inside long-lived browsing states (Freeplay, StoryMenu, CharSelect) without reloading live sprites.
+func evict_unreferenced_textures() -> void:
+	SparrowAtlas.evict_unreferenced()
+	AnimateAtlas.evict_unreferenced()
+	evict_unreferenced()
+
 ## Splits "lib:path" into [lib, path]. "default" maps to "preload".
 func split_lib(asset_path: String) -> Array:
 	var idx := asset_path.find(":")
@@ -466,7 +481,7 @@ func _notification(what: int) -> void:
 		NOTIFICATION_CRASH: crumb("NOTIFICATION_CRASH")
 		NOTIFICATION_OS_MEMORY_WARNING: crumb("OS MEMORY WARNING")
 
-const ANDROID_PKG := "com.maksimrossiev.fnfgodot"
+const ANDROID_PKG := "com.chair.fnfgodot"
 ## Every Android folder candidate that was tried and the result (written to fnf-log.txt and shown in the Mods menu).
 var android_dir_report: Array = []
 
@@ -940,6 +955,15 @@ func _json_patch(doc, ops: Array, src: String):
 const MENU_BG_EXTS := [".png", ".jpg", ".jpeg", ".webp", ".astc"]
 const MENU_MUSIC_EXTS := [".ogg", ".mp3", ".wav"]
 
+func is_mod_enabled(mod_id: String) -> bool:
+	for m in mods:
+		if str(m.get("id", "")) == mod_id:
+			return bool(m.get("enabled", false))
+	return false
+
+func mod_display_title(mod_id: String) -> String:
+	return _mod_display_title(mod_id)
+
 func _mod_display_title(mod_id: String) -> String:
 	for m in mods:
 		if str(m.get("id", "")) == mod_id:
@@ -1255,6 +1279,217 @@ func load_menu_music_stream(choice_id: String) -> Dictionary:
 		"res_path": def_path,
 	}
 
+
+func _load_base_texture(res_path: String) -> Texture2D:
+	if res_path == "":
+		return null
+	var cache_key := "base:" + res_path
+	_used[cache_key] = _gen
+	if _tex_cache.has(cache_key):
+		return _tex_cache[cache_key]
+	if ResourceLoader.exists(res_path):
+		var t: Texture2D = load(res_path)
+		if t != null:
+			_tex_cache[cache_key] = t
+			return t
+	return null
+
+func _find_mod_magenta_in_dir(mod_id: String, dir_vpath: String, stem_base: String) -> String:
+	var candidates: Array[String] = []
+	if stem_base != "" and stem_base.to_lower() != "menubg":
+		candidates.append(stem_base + "Magenta")
+		candidates.append(stem_base + "_magenta")
+	candidates.append("menuBGMagenta")
+	candidates.append("menubgmagenta")
+	candidates.append("menu_bg_magenta")
+	for c in candidates:
+		for ext in MENU_BG_EXTS:
+			var p := _lookup_mod_file(mod_id, dir_vpath.path_join(c + ext))
+			if p != "":
+				return p
+	return ""
+
+## Loads a matching confirm/magenta variant for the selected Main Menu background, or null if none exists
+## (in which case MainMenuState flashes a magenta-tinted version of the selected background itself).
+func load_menu_bg_magenta_texture(choice_id: String) -> Texture2D:
+	ensure_mods_loaded()
+	if choice_id.begins_with("base:"):
+		var res_path := choice_id.substr(5)
+		var stem_low := res_path.get_file().get_basename().to_lower()
+		if stem_low == "menubg":
+			var mag_res := res_path.get_base_dir().path_join("menuBGMagenta.png")
+			return _load_base_texture(mag_res)
+		return null
+	elif choice_id.begins_with("mod:"):
+		var rest := choice_id.substr(4)
+		var sep := rest.find(":")
+		if sep > 0:
+			var mod_id := rest.substr(0, sep)
+			if not is_mod_enabled(mod_id):
+				return load_menu_bg_magenta_texture("default")
+			var vpath := rest.substr(sep + 1)
+			var stem := vpath.get_file().get_basename()
+			var stem_low := stem.to_lower()
+			if stem_low == "menubg" or stem_low == "menu_bg":
+				var abs_mag := _find_mod_magenta_in_dir(mod_id, vpath.get_base_dir(), stem)
+				if abs_mag != "":
+					return _load_texture_abs(abs_mag)
+		return null
+	# Default ("default" or fallback): match whichever source owns menuBG
+	var bg_res := image("menuBG")
+	var bg_owner := mod_owner(bg_res)
+	if bg_owner != "":
+		var abs_mag := _find_mod_magenta_in_dir(bg_owner, bg_res.get_base_dir(), "menuBG")
+		if abs_mag != "":
+			return _load_texture_abs(abs_mag)
+		return null
+	var base_mag := bg_res.get_base_dir().path_join("menuBGMagenta.png")
+	return _load_base_texture(base_mag)
+
+static func _is_title_asset_dir(rel_dir: String) -> bool:
+	if rel_dir == "":
+		return true
+	var low := rel_dir.to_lower()
+	return low == "title" or low == "titlescreen" or low == "intro"
+
+static func _is_title_logo_path(vpath: String) -> bool:
+	var ext := "." + vpath.get_extension().to_lower()
+	if not (ext in MENU_BG_EXTS):
+		return false
+	var idx := vpath.find("/images/")
+	if idx < 0:
+		return false
+	var rel_dir := vpath.substr(idx + 8).get_base_dir()
+	if not _is_title_asset_dir(rel_dir):
+		return false
+	var stem := vpath.get_file().get_basename().to_lower()
+	return stem == "logobumpin" or stem == "logo" or stem == "titlelogo" or stem == "title_logo" \
+		or stem.begins_with("logobumpin") or stem.begins_with("titlelogo") or stem.begins_with("title_logo")
+
+static func _is_title_character_path(vpath: String) -> bool:
+	var ext := "." + vpath.get_extension().to_lower()
+	if not (ext in MENU_BG_EXTS):
+		return false
+	var idx := vpath.find("/images/")
+	if idx < 0:
+		return false
+	var rel_dir := vpath.substr(idx + 8).get_base_dir()
+	if not _is_title_asset_dir(rel_dir):
+		return false
+	var stem := vpath.get_file().get_basename().to_lower()
+	return stem == "gfdancetitle" or stem == "gfdance" or stem == "titlechar" or stem == "title_char" \
+		or stem == "titlecharacter" or stem == "title_character" \
+		or stem.begins_with("gfdancetitle") or stem.begins_with("titlechar") or stem.begins_with("title_char")
+
+func _list_title_assets(is_logo: bool) -> Array[Dictionary]:
+	ensure_mods_loaded()
+	var result: Array[Dictionary] = [{"id": "default", "label": "Auto (Default)"}]
+	var default_stem := "logobumpin" if is_logo else "gfdancetitle"
+	var base_seen := {}
+	var base_paths: Array[String] = []
+	for lib in SEARCH_LIBS:
+		var img_dir: String = ROOT + str(lib) + "/images"
+		for p in _scan_res_files(img_dir, [".png", ".jpg", ".jpeg", ".webp"], false, base_seen):
+			if (is_logo and _is_title_logo_path(p)) or (not is_logo and _is_title_character_path(p)):
+				base_paths.append(p)
+		for sub in ["title", "titlescreen", "intro"]:
+			for p in _scan_res_files(img_dir.path_join(sub), [".png", ".jpg", ".jpeg", ".webp"], false, base_seen):
+				if (is_logo and _is_title_logo_path(p)) or (not is_logo and _is_title_character_path(p)):
+					base_paths.append(p)
+	base_paths.sort_custom(func(a: String, b: String) -> bool:
+		var sa := a.get_file().get_basename().to_lower()
+		var sb := b.get_file().get_basename().to_lower()
+		if sa == default_stem and sb != default_stem: return true
+		if sb == default_stem and sa != default_stem: return false
+		return a.naturalnocasecmp_to(b) < 0)
+	for p in base_paths:
+		var stem := p.get_file().get_basename()
+		var lbl := "Base Game" if stem.to_lower() == default_stem else _truncate_label("Base: " + stem, 46)
+		result.append({"id": "base:" + p, "label": lbl})
+	for m in mods:
+		if not bool(m.get("enabled", false)):
+			continue
+		var mod_id := str(m.get("id", ""))
+		var mod_map: Dictionary = _mod_files_by_mod.get(mod_id, {})
+		if mod_map.is_empty():
+			continue
+		var dedup := {}
+		for vpath in mod_map.keys():
+			if is_logo and not _is_title_logo_path(vpath):
+				continue
+			if not is_logo and not _is_title_character_path(vpath):
+				continue
+			var key: String = (vpath.get_base_dir() + "/" + vpath.get_file().get_basename()).to_lower()
+			var is_astc: bool = vpath.get_extension().to_lower() == "astc"
+			if not dedup.has(key) or (dedup[key].get_extension().to_lower() == "astc" and not is_astc):
+				dedup[key] = vpath
+		var mod_paths: Array[String] = []
+		for vpath in dedup.values():
+			mod_paths.append(vpath)
+		mod_paths.sort_custom(func(a: String, b: String) -> bool: return a.naturalnocasecmp_to(b) < 0)
+		var mod_title := _mod_display_title(mod_id)
+		for vpath in mod_paths:
+			var stem := vpath.get_file().get_basename()
+			result.append({
+				"id": "mod:%s:%s" % [mod_id, vpath],
+				"label": _truncate_label("%s (%s)" % [stem, mod_title], 46),
+			})
+	return result
+
+func list_title_logos() -> Array[Dictionary]:
+	return _list_title_assets(true)
+
+func list_title_characters() -> Array[Dictionary]:
+	return _list_title_assets(false)
+
+func _load_title_asset(choice_id: String, default_name: String) -> Dictionary:
+	ensure_mods_loaded()
+	if choice_id.begins_with("base:"):
+		var res_path := choice_id.substr(5)
+		var t := _load_base_texture(res_path)
+		if t != null:
+			var xml_res := res_path.get_basename() + ".xml"
+			if FileAccess.file_exists(xml_res):
+				var xml_text := FileAccess.get_file_as_string(xml_res)
+				if xml_text != "":
+					return {"kind": "sparrow", "tex": t, "xml": xml_text, "key": "base:" + res_path + "|" + xml_res}
+			return {"kind": "image", "tex": t}
+	elif choice_id.begins_with("mod:"):
+		var rest := choice_id.substr(4)
+		var sep := rest.find(":")
+		if sep > 0:
+			var mod_id := rest.substr(0, sep)
+			if is_mod_enabled(mod_id):
+				var vpath := rest.substr(sep + 1)
+				var abs_path := _lookup_mod_file(mod_id, vpath)
+				if abs_path == "" and vpath.ends_with(".png"):
+					abs_path = _lookup_mod_file(mod_id, vpath.get_basename() + ".astc")
+				if abs_path != "":
+					var t := _load_texture_abs(abs_path)
+					if t != null:
+						var abs_xml := _lookup_mod_file(mod_id, vpath.get_basename() + ".xml")
+						if abs_xml != "" and FileAccess.file_exists(abs_xml):
+							var xml_text := FileAccess.get_file_as_string(abs_xml)
+							if xml_text != "":
+								return {"kind": "sparrow", "tex": t, "xml": xml_text, "key": abs_path + "|" + abs_xml}
+						return {"kind": "image", "tex": t}
+	# Auto (Default) or safe fallback if chosen mod was disabled/removed
+	var png_res := image(default_name, ".png")
+	var xml_res := image(default_name, ".xml")
+	var def_t := texture(png_res)
+	var png_owner := mod_owner(png_res)
+	var xml_owner := mod_owner(xml_res) if exists(xml_res) else ""
+	var def_xml := read_text(xml_res) if (exists(xml_res) and png_owner == xml_owner) else ""
+	if def_t != null and def_xml != "":
+		return {"kind": "sparrow", "tex": def_t, "xml": def_xml, "key": texture_cache_key(png_res) + "|" + real_path(xml_res)}
+	return {"kind": "image", "tex": def_t}
+
+func load_title_logo(choice_id: String) -> Dictionary:
+	return _load_title_asset(choice_id, "logoBumpin")
+
+func load_title_character(choice_id: String) -> Dictionary:
+	return _load_title_asset(choice_id, "gfDanceTitle")
+
 func _clear_caches() -> void:
 	_tex_cache.clear()
 	_json_cache.clear()
@@ -1263,3 +1498,4 @@ func _clear_caches() -> void:
 	for cls in [LevelData, SongRegistry, CharacterData, StageData, NoteStyle, SparrowAtlas, AnimateAtlas]:
 		cls._cache.clear()
 	HxBridge.reset()
+	HxApi.sweep_orphan_nodes()

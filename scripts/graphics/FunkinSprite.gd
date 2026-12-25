@@ -152,6 +152,10 @@ func load_sparrow_res(png: String, xml := "") -> FunkinSprite:
 	_sparrow = SparrowAtlas.get_atlas(png, xml)
 	return self
 
+func load_sparrow_atlas(atlas: SparrowAtlas) -> FunkinSprite:
+	_sparrow = atlas
+	return self
+
 func load_animate(asset_path: String) -> FunkinSprite:
 	_animate = AnimateAtlas.get_atlas(Paths.image(asset_path, ""))
 	return self

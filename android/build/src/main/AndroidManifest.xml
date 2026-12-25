@@ -54,8 +54,8 @@
 
         <!-- "FNF Godot" root in the system Files app: Android/data/<package>/files (mods folder) -->
         <provider
-            android:name="com.maksimrossiev.fnfgodot.DataFolderProvider"
-            android:authorities="com.maksimrossiev.fnfgodot.documents"
+            android:name="com.chair.fnfgodot.DataFolderProvider"
+            android:authorities="com.chair.fnfgodot.documents"
             android:grantUriPermissions="true"
             android:exported="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

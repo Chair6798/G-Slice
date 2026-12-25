@@ -951,6 +951,7 @@ func _set_album(id: String, intro := false) -> void:
 			album_stars.visible = false
 			return
 		ext_album_spr.texture = tex
+		Paths.evict_unreferenced_textures()
 		var tsz := tex.get_size()
 		var sc := 210.0 / maxf(1.0, maxf(tsz.x, tsz.y))
 		ext_album_spr.scale = Vector2(sc, sc)
@@ -978,6 +979,7 @@ func _set_album(id: String, intro := false) -> void:
 	album_title.anims.clear()
 	album_title.cur_anim = {}
 	album_title.load_sparrow(str(j.get("albumTitleAsset", "")))
+	Paths.evict_unreferenced_textures()
 	album_title.add_by_prefix("idle", "idle0", 24, true)
 	album_title.add_by_prefix("switch", "switch0", 24, false)
 	if not album_title.animation_finished.is_connected(_on_title_finished):
@@ -1676,9 +1678,12 @@ static func _fmt_time(sec: float) -> String:
 
 func _clear_ext_opponent() -> void:
 	if ext_opp != null and is_instance_valid(ext_opp):
-		ext_opp.queue_free()
+		if ext_opp.get_parent() != null:
+			ext_opp.get_parent().remove_child(ext_opp)
+		ext_opp.free()
 	ext_opp = null
 	ext_opp_id = ""
+	Paths.evict_unreferenced_textures()
 
 func _set_ext_opponent(opp_id: String, prio: Array = [], opp_key := "") -> void:
 	_clear_ext_opponent()
@@ -1714,6 +1719,9 @@ func _set_ext_opponent(opp_id: String, prio: Array = [], opp_key := "") -> void:
 
 func _exit_tree() -> void:
 	_clear_ext_opponent()
+	if _hx_fp_shim != null:
+		_hx_fp_shim.fp = null
+		_hx_fp_shim = null
 	if HxBridge.globals.has("FlxG"):
 		var st = HxBridge.globals["FlxG"].hx_get_state()
 		if st and st.has_method("set_substate"):

@@ -21,6 +21,7 @@ static var error_count := 0
 static var _loaded := false
 static var _argc_cache := {}
 static var verbose := true
+static var current_dispatch_path := ""
 
 # ================================================================== registry
 static func register_global(name: String, value) -> void:
@@ -135,6 +136,9 @@ static func finish_load_all() -> void:
 		_register_class(class_index[name])
 	print("[HScript] loaded %d script files in %d ms" % [_load_files.size(), Time.get_ticks_msec() - _load_t0])
 	_load_files.clear()
+	HxApi.sweep_orphan_nodes()
+	if Engine.get_main_loop() != null and Paths != null:
+		Paths.evict_unreferenced_textures()
 
 ## Loads every .hxc script below res://assets/preload/scripts (once), plus the scripts of enabled mods
 ## (<mod>/scripts/**.hxc). A mod file with the same relative path replaces the base script, like Polymod.
@@ -185,6 +189,7 @@ static func _parse_file(path: String):
 		it.exec(st, env, null)
 	for cls in mod["classes"]:
 		cls["env"] = env
+		cls["script_path"] = path
 		class_index[str(cls["name"])] = {"file": path.get_file(), "path": path, "cls": cls, "module": mod, "category": "", "id": ""}
 	return mod
 
@@ -263,12 +268,14 @@ static func get_module(id: String) -> HxInterp.HxInstance:
 	return inst
 
 ## Returns all registered Module singletons, sorted by priority (ascending, like V-Slice ModuleHandler).
-static func get_all_modules() -> Array:
+static func get_all_modules(state_name: String = "") -> Array:
 	load_all()
 	var mods: Array = []
 	for mid in scripts.get("module", {}).keys():
 		var m := get_module(mid)
 		if m != null:
+			if state_name != "" and m.host is HxApi.ModuleHost and not m.host.matches_state(state_name):
+				continue
 			mods.append(m)
 	mods.sort_custom(func(a, b):
 		var pa := int(a.super_args[1]) if a.super_args.size() > 1 and (a.super_args[1] is int or a.super_args[1] is float) else 1000
@@ -302,11 +309,19 @@ static func dispatch(instances: Array, callback: String, event: Dictionary = {})
 		var i: HxInterp.HxInstance = inst
 		if i.host is HxApi.SpriteShim and (not is_instance_valid(i.host.spr) or i.host.spr.is_queued_for_deletion()):
 			continue
+		if i.host is HxApi.ModuleHost and i.host.state_filter != "":
+			if callback in ["onStateChangeEnd", "onStateChangeBegin", "onSubStateOpenEnd", "onSubStateOpenBegin"]:
+				var ts = event.get("targetState", null)
+				if ts != null and not HxApi.StdShim.is_of_type(ts, i.host.state_filter):
+					continue
+		var prev_path := current_dispatch_path
+		current_dispatch_path = str(i.cls.get("script_path", ""))
 		if i.has_method_hx(callback):
 			i.call_hx(callback, [event])
 		elif i.host != null and i.host.has_method(callback):
 			# base class implementation (e.g. Stage.onCreate -> buildStage)
 			i.host.call(callback, event)
+		current_dispatch_path = prev_path
 		if event.get("shouldPropagate", true) == false:
 			break  # ScriptEvent.stopPropagation / shouldPropagate = false
 	return event

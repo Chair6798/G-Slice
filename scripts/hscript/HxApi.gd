@@ -89,9 +89,15 @@ static func cleanup_playstate() -> void:
 	HxShims.SongSequenceShim.clear_all()
 	HxShims.TouchUtilShim.clear_targets()
 	HxShims.FlxKeysShim.reset_keys()
+	HxShims.MiddleNoteAlign._inst = null
+	var _cdp = HxBridge.globals.get("CharacterDataParser", null)
+	if _cdp is CharacterDataParserShim and _cdp._cache != null and _cdp._cache.props.get("h") is Dictionary:
+		(_cdp._cache.props["h"] as Dictionary).clear()
 	if flxg != null:
 		flxg.signals.preUpdate.removeAll()
 		flxg.signals.postUpdate.removeAll()
+		if flxg.camera != null:
+			flxg.camera.filters_list.clear()
 		if flxg._state_shim != null:
 			flxg._state_shim.node = null
 			flxg._state_shim._sub = null
@@ -185,7 +191,9 @@ class FlxGShim extends Shim:
 	func hx_type_name() -> String: return "FlxG"
 	func hx_get_elapsed() -> float: return HxApi.tree().root.get_process_delta_time()
 	func hx_get_isMobile() -> bool: return Paths.is_mobile()
-	func hx_get_onMobile() -> bool: return Paths.is_mobile()
+	## Desktop mode (no touch controls) must look like desktop V-Slice even if the OS reports a touchscreen,
+	## otherwise mods like Vs. Vamp MiddleNote take the touch-input branch and ignore the keyboard.
+	func hx_get_onMobile() -> bool: return Save.use_touch()
 	var _cam_mgr = null
 	func hx_get_cameras():
 		if _cam_mgr == null: _cam_mgr = CameraManagerShim.new(camera)
@@ -200,6 +208,10 @@ class FlxGShim extends Shim:
 			_save = HxShims.FlxSaveShim.new()
 			_save.bind("flixel", "fnf_godot")
 		return _save
+	var _game_shim = null
+	func hx_get_game():
+		if _game_shim == null: _game_shim = FlxGameShim.new()
+		return _game_shim
 	var _state_shim = null
 	func hx_get_state():
 		if Transition.current and Transition.current.has_method("get_hx_state_shim"):
@@ -211,6 +223,20 @@ class FlxGShim extends Shim:
 
 ## FlxG.mouse: left button / touch state from TouchUtil (PlayState feeds it both mouse clicks and screen
 ## touches, like Flixel's mobile mouse emulation), so "tap to continue" scripts work on Android.
+class FlxGameShim extends Shim:
+	var _filters: Array = []
+	func hx_type_name() -> String: return "FlxGame"
+	func hx_get_filters() -> Array: return _filters
+	func hx_set_filters(v) -> void: setFilters(v)
+	func setFilters(v = null) -> void:
+		_filters = v if v is Array else []
+		var ps = HxApi.play_state
+		if ps == null or not is_instance_valid(ps): return
+		var cam_g = HxBridge.globals["FlxG"].camera
+		if cam_g != null and cam_g.has_method("hx_set_filters"):
+			cam_g.hx_set_filters(_filters)
+	func hx_call_any(_n: String, _a: Array): return null
+
 class MouseShim extends Shim:
 	var visible := false
 	var enabled := true
@@ -487,8 +513,13 @@ class PlayStateShim extends Shim:
 	func hx_get_debugUnbindCameraZoom() -> bool: return ps.debug_unbind_zoom
 	func hx_set_debugUnbindCameraZoom(v) -> void: ps.debug_unbind_zoom = bool(v)
 	func hx_get_cameraFollowPoint(): return HxShims.VecShim.bind(ps, "cam_follow")
+	var _on_strum_incoming := HxShims.SignalShim.new()
 	func hx_get_opponentStrumline(): return HxShims.StrumlineShim.of_strum(ps.opponent_strumline)
+	func hx_set_opponentStrumline(_v) -> void: pass
 	func hx_get_playerStrumline(): return HxShims.StrumlineShim.of_strum(ps.player_strumline)
+	func hx_set_playerStrumline(_v) -> void: pass
+	func hx_get_noteStyle(): return HxShims.NoteStyleRegistryShim.new().fetchEntry(ps.metadata.note_style if ps and ps.metadata else "funkin")
+	func hx_get_onStrumlineNoteIncoming(): return _on_strum_incoming
 	func hx_get_pauseButton(): return HxShims.NodeShim.of(ps.pause_button)
 	## V-Slice mobile draws a circle behind the pause button; here the button is one sprite, so both map to it.
 	func hx_get_pauseCircle(): return HxShims.NodeShim.of(ps.pause_button)
@@ -1191,6 +1222,22 @@ class SpriteShim extends Shim:
 		_blend = v
 		if _ok(): HxShims.apply_blend(spr, v)
 	func hx_type_name() -> String: return "FlxSprite"
+	func clone():
+		if not _ok(): return null
+		var ns := FunkinSprite.new()
+		HxApi.track_node(ns)
+		ns.world_pos = spr.world_pos
+		ns.position = spr.position
+		ns.scale = spr.scale
+		ns.flip_h = spr.flip_h
+		ns.flip_v = spr.flip_v
+		ns.scroll_factor = spr.scroll_factor
+		ns.z_index = spr.z_index
+		ns.flx_graphic_size = spr.flx_graphic_size
+		if spr._atlas != null: ns._atlas = spr._atlas
+		if spr._animate != null: ns._animate = spr._animate
+		if not spr.static_frame.is_empty(): ns.static_frame = spr.static_frame.duplicate()
+		return SpriteShim.wrap(ns)
 	func hx_get_clipRect(): return spr.clip_obj if _ok() else null
 	func hx_set_clipRect(v) -> void:
 		if not _ok(): return
@@ -1215,8 +1262,25 @@ class SpriteShim extends Shim:
 		if not _vecs.has(prop):
 			_vecs[prop] = HxShims.VecShim.bind(spr, prop)
 		return _vecs[prop]
-	func hx_get_x() -> float: return spr.world_pos.x if _ok() else 0.0
+	## Strumline receptors are laid out by Strumline._layout(); scripts (Vs. Vamp MiddleNote) move them via .x.
+	func _strum_lane() -> int:
+		if not _ok(): return -1
+		var p := spr.get_parent()
+		if p is Strumline:
+			return (p.strums as Array).find(spr)
+		return -1
+	func hx_get_x() -> float:
+		if _strum_lane() >= 0: return spr.position.x
+		return spr.world_pos.x if _ok() else 0.0
 	func hx_set_x(v) -> void:
+		var i := _strum_lane()
+		if i >= 0:
+			var line: Strumline = spr.get_parent()
+			var nv := HxApi.num(v)
+			line.script_lane_dx[i] = float(line.script_lane_dx[i]) + (nv - spr.position.x)
+			spr.position.x = nv
+			line.covers[i].position.x = line.lane_center(i).x
+			return
 		if _ok(): spr.world_pos.x = HxApi.num(v)
 	func hx_get_y() -> float: return spr.world_pos.y if _ok() else 0.0
 	func hx_set_y(v) -> void:
@@ -2085,6 +2149,7 @@ class CharacterDataParserShim extends Shim:
 			HxBridge.warn("CharacterDataParser.fetchCharacter('%s'): no such character" % str(id))
 			c.free()
 			return null
+		HxApi.track_node(c)
 		return HxApi.char_obj(c)
 	func fetchCharacterData(id = ""): return CharacterData.fetch(str(id))
 	func parseCharacterData(id = ""): return CharacterData.fetch(str(id))
@@ -2098,11 +2163,27 @@ class ModuleHost extends Shim:
 	var id := ""
 	var active := true
 	var priority := 1000
+	var state_filter := ""
 	func hx_type_name() -> String: return "Module"
 	func hx_get_moduleId() -> String: return id
+	func _extract_state(params) -> void:
+		if not (params is Dictionary): return
+		if params.has("priority") and params["priority"] != null:
+			priority = int(params["priority"])
+		if params.has("state") and params["state"] != null:
+			var st = params["state"]
+			if st is HxInterp.HxClassRef: state_filter = str(st.cls.get("name", ""))
+			elif st is Shim: state_filter = st.hx_type_name()
+			elif st is String: state_filter = st
+	func matches_state(state_name: String) -> bool:
+		if state_filter == "" or state_name == "": return true
+		return state_filter == state_name
 	func hx_super_new(a: Array) -> void:
 		if a.size() > 0: id = str(a[0])
-		if a.size() > 1: priority = int(a[1])
+		if a.size() > 1 and a[1] != null:
+			if a[1] is int or a[1] is float: priority = int(a[1])
+			elif a[1] is Dictionary: _extract_state(a[1])
+		if a.size() > 2 and a[2] is Dictionary: _extract_state(a[2])
 	func toString() -> String: return "Module(" + id + ")"
 
 class SongHost extends Shim:
@@ -2117,6 +2198,10 @@ class AnimateLibraryShim extends Shim:
 	var atlas: AnimateAtlas
 	var atlases: Array = []
 	func hx_type_name() -> String: return "AnimateLibrary"
+	func hx_get_frameRate() -> float:
+		var al := _all_atlases()
+		if not al.is_empty() and al[0] != null and "frame_rate" in al[0]: return float(al[0].frame_rate)
+		return 24.0
 	func _all_atlases() -> Array:
 		if not atlases.is_empty(): return atlases
 		return [atlas] if atlas != null else []
@@ -2163,7 +2248,18 @@ class TimelineShim extends Shim:
 	var owner_spr: FunkinSprite = null
 	var atlas: AnimateAtlas = null
 	var symbol_name := ""
+	var _cur_frame := 0
+	var _bounds_obj = null
 	func hx_type_name() -> String: return "Timeline"
+	func hx_get_parent(): return null
+	func hx_get_name() -> String: return symbol_name
+	func hx_get_frameCount() -> int: return 1
+	func hx_get_currentFrame() -> int: return _cur_frame
+	func hx_set_currentFrame(v) -> void: _cur_frame = int(HxApi.num(v))
+	func hx_get__bounds():
+		if _bounds_obj == null: _bounds_obj = HxShims.QuietShim.new("FlxRect").with({"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0})
+		return _bounds_obj
+	func getWholeBounds(_m = null, _r = null): return hx_get__bounds()
 	func _wrap_layer(l: Dictionary) -> LayerShim:
 		var ls := LayerShim.new()
 		ls.layer = l

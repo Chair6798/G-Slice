@@ -28,6 +28,8 @@ var split_strumline := false
 var split_gap := 120.0
 var menu_bg := "default"
 var menu_music := "default"
+var title_logo := "default"
+var title_character := "default"
 var show_fps := false
 ## CoolHUD 2 (v2.0.4, native): master switch + the mod's own options (same keys as its FlxSave).
 var coolhud := true
@@ -61,6 +63,8 @@ func _ready() -> void:
 		split_gap = clampf(float(cfg.get_value("settings", "split_gap", split_gap)), 0.0, 400.0)
 		menu_bg = str(cfg.get_value("settings", "menu_bg", menu_bg))
 		menu_music = str(cfg.get_value("settings", "menu_music", menu_music))
+		title_logo = str(cfg.get_value("settings", "title_logo", title_logo))
+		title_character = str(cfg.get_value("settings", "title_character", title_character))
 		show_fps = bool(cfg.get_value("settings", "show_fps", show_fps))
 		coolhud = bool(cfg.get_value("coolhud", "enabled", coolhud))
 		for k in COOLHUD_DEFAULTS:
@@ -95,6 +99,8 @@ func save_settings() -> void:
 	cfg.set_value("settings", "split_gap", split_gap)
 	cfg.set_value("settings", "menu_bg", menu_bg)
 	cfg.set_value("settings", "menu_music", menu_music)
+	cfg.set_value("settings", "title_logo", title_logo)
+	cfg.set_value("settings", "title_character", title_character)
 	cfg.set_value("settings", "show_fps", show_fps)
 	cfg.set_value("coolhud", "enabled", coolhud)
 	for k in COOLHUD_DEFAULTS:

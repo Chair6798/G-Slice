@@ -35,6 +35,14 @@ class HxFunction extends RefCounted:
 	var this_obj = null
 	var owner_cls = null           # Dictionary of the script class that defines this method
 	var interp: HxInterp = null
+	var bound_args: Array = []
+	func bind_args(extra: Array) -> HxFunction:
+		var nf := HxFunction.new()
+		nf.name = name; nf.params = params; nf.body = body
+		nf.closure = closure; nf.this_obj = this_obj
+		nf.owner_cls = owner_cls; nf.interp = interp
+		nf.bound_args = bound_args + extra
+		return nf
 	func call_v(args: Array):
 		return interp.call_function(self, args)
 	## GDScript Callable wrapper (for signals / tweens / timers): f.callable(0..3 args)
@@ -241,6 +249,8 @@ func class_static_get(ref: HxClassRef, name: String, ln: int):
 	return null
 
 func call_function(f: HxFunction, args: Array):
+	if not f.bound_args.is_empty():
+		args = f.bound_args + args
 	if depth > MAX_DEPTH:
 		warn("call stack too deep in %s()" % f.name, f.body[1] if f.body.size() > 1 else 0)
 		return null
@@ -493,7 +503,9 @@ func eval(node, env: Env, this_obj):
 			var a = eval(node[2], env, this_obj)
 			return a if a != null else eval(node[3], env, this_obj)
 		"is":
-			return eval(node[2], env, this_obj) != null
+			var iv = eval(node[2], env, this_obj)
+			var tn: String = node[3] if node.size() > 3 else ""
+			return HxApi.StdShim.is_of_type(iv, tn) if tn != "" else (iv != null)
 		"arr":
 			var out: Array = []
 			for e in node[2]: out.append(eval(e, env, this_obj))
@@ -626,8 +638,10 @@ func get_member(obj, name: String, ln: int):
 		if obj.has(name):
 			return obj[name]
 		if name == "length": return obj.size()
-		var b := HxBound.new(); b.obj = obj; b.name = name
-		return b
+		if name in ["get", "set", "exists", "remove", "keys", "iterator", "clear", "copy", "keyValueIterator", "toString"]:
+			var b := HxBound.new(); b.obj = obj; b.name = name
+			return b
+		return null
 	if obj is String:
 		if name == "length": return (obj as String).length()
 		var bs := HxBound.new(); bs.obj = obj; bs.name = name
@@ -783,6 +797,8 @@ func _eval_call(node: Array, env: Env, this_obj):
 	return call_value(fn, args, node[1])
 
 func call_method(obj, name: String, args: Array, ln: int):
+	if obj is HxFunction and name == "bind":
+		return obj.bind_args(args)
 	if obj is HxClassRef:
 		return call_value(class_static_get(obj, name, ln), args, ln)
 	if obj is HxInstance:

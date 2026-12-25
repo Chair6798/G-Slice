@@ -18,7 +18,14 @@ func _ready() -> void:
 	add_child(world)
 	var bg_tex := Paths.load_menu_bg_texture(Save.menu_bg)
 	bg = FunkinSprite.from_texture(bg_tex) if bg_tex != null else FunkinSprite.image(Paths.image("menuBG"))
-	magenta = FunkinSprite.image(Paths.image("menuBGMagenta"))
+	var mag_tex := Paths.load_menu_bg_magenta_texture(Save.menu_bg)
+	var mag_tinted := false
+	if mag_tex != null:
+		magenta = FunkinSprite.from_texture(mag_tex)
+	else:
+		magenta = FunkinSprite.from_texture(bg_tex) if bg_tex != null else FunkinSprite.image(Paths.image("menuBG"))
+		magenta.tint = Color("#FD719B")
+		mag_tinted = true
 	for b in [bg, magenta]:
 		var fsz: Vector2 = b.frame_size()
 		if fsz.x > 0.0 and fsz.y > 0.0:
@@ -26,6 +33,12 @@ func _ready() -> void:
 			b.scale = Vector2(s, s)
 			b.position = (vs() - b.get_size()) / 2.0
 		add_child(b)
+	if mag_tinted:
+		var wash := ColorRect.new()
+		wash.color = Color(0.99, 0.44, 0.61, 0.28)
+		wash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wash.size = magenta.frame_size()
+		magenta.add_child(wash)
 	magenta.visible = false
 	move_child(world, -1)
 	for i in items.size():

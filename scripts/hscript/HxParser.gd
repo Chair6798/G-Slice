@@ -500,8 +500,11 @@ func _parse_bin(level: int) -> Array:
 			next()
 			left = ["bin", ln, tok[1], left, _parse_bin(level + 1)]
 		elif level == 2 and tok[0] == "id" and tok[1] == "is":
-			next(); _skip_type()
-			left = ["is", ln, left]
+			next()
+			var tpath := _read_path()
+			if is_op("<"): _skip_generic_params()
+			var tname: String = tpath.split(".")[-1] if not tpath.is_empty() else ""
+			left = ["is", ln, left, tname]
 		else:
 			break
 	return left
@@ -741,6 +744,14 @@ func _interpolate(s: String, ln: int) -> Array:
 			var depth := 1
 			var e := k + 2
 			while e < n and depth > 0:
+				if s[e] == "'" or s[e] == "\"":
+					var iq := s[e]
+					e += 1
+					while e < n and s[e] != iq:
+						if s[e] == "\\" and e + 1 < n: e += 2; continue
+						e += 1
+					e += 1
+					continue
 				if s[e] == "{": depth += 1
 				elif s[e] == "}": depth -= 1
 				e += 1

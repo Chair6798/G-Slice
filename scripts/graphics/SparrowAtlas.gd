@@ -22,6 +22,14 @@ static func flush_unused() -> void:
 	_used.clear()
 	_gen += 1
 
+## Drops cached atlases whose only remaining reference is this cache (refcount <= 2 with local var).
+static func evict_unreferenced() -> void:
+	for k in _cache.keys():
+		var v = _cache[k]
+		if v == null or (v is RefCounted and v.get_reference_count() <= 2):
+			_cache.erase(k)
+			_used.erase(k)
+
 var texture: Texture2D
 var frames: Array = []   # Array[Dictionary]
 
@@ -38,6 +46,22 @@ static func get_atlas(png_path: String, xml_path := "") -> SparrowAtlas:
 		return null
 	a._parse(Paths.read_text(xml_path))
 	_cache[key] = a
+	return a
+
+static func from_texture_and_xml(tex: Texture2D, xml_text: String, cache_key := "") -> SparrowAtlas:
+	if tex == null or xml_text == "":
+		return null
+	if cache_key != "":
+		_used[cache_key] = _gen
+		if _cache.has(cache_key):
+			return _cache[cache_key]
+	var a := SparrowAtlas.new()
+	a.texture = tex
+	a._parse(xml_text)
+	if a.frames.is_empty():
+		return null
+	if cache_key != "":
+		_cache[cache_key] = a
 	return a
 
 ## Packer atlas (FlxAtlasFrames.fromSpriteSheetPacker): "name_000 = x y w h" per line (spirit.txt).

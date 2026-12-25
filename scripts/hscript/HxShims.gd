@@ -67,7 +67,23 @@ static func install() -> void:
 	G.register_class("FlxSave", func(_a): return FlxSaveShim.new())
 	var tallies := QuietShim.new("Tallies").with({"totalNotes": 0, "totalNotesHit": 0, "sick": 0, "good": 0, "bad": 0, "shit": 0, "missed": 0, "combo": 0, "maxCombo": 0, "score": 0})
 	G.register_global("Highscore", QuietShim.new("Highscore").with({"tallies": tallies, "talliesLevel": tallies}))
-	G.register_class("FlxRect", func(a): return QuietShim.new("FlxRect").with({"x": HxApi.arg(a, 0), "y": HxApi.arg(a, 1), "width": HxApi.arg(a, 2), "height": HxApi.arg(a, 3)}))
+	G.register_global("FlxRect", FlxRectClass.new())
+	G.register_class("FlxRect", func(a): return FlxRectClass.make(HxApi.arg(a, 0), HxApi.arg(a, 1), HxApi.arg(a, 2), HxApi.arg(a, 3)))
+	G.register_global("NeneState", QuietShim.new("NeneState").with({"DEFAULT": 0, "PRE_RAISE": 1, "RAISE": 2, "READY": 3, "LOWER": 4, "HAIR_BLOWING": 5, "HAIR_BLOWING_RAISE": 6, "HAIR_BLOWING_LOWER": 7}))
+	G.register_global("FlxBarFillDirection", QuietShim.new("FlxBarFillDirection").with({"LEFT_TO_RIGHT": 0, "RIGHT_TO_LEFT": 1, "TOP_TO_BOTTOM": 2, "BOTTOM_TO_TOP": 3, "HORIZONTAL_INSIDE_OUT": 4, "HORIZONTAL_OUTSIDE_IN": 5, "VERTICAL_INSIDE_OUT": 6, "VERTICAL_OUTSIDE_IN": 7}))
+	G.register_global("DataAssets", DataAssetsShim.new())
+	G.register_global("LevelRegistry", LevelRegistryShim.new())
+	G.register_global("FunkinAction", FunkinActionShim.new())
+	G.register_class("List", func(_a): return HxListShim.new())
+	G.register_class("FlxObject", func(a): return FlxObjectShim.make(a))
+	G.register_class("FlxBar", func(a): return FlxBarShim.make_bar(a))
+	G.register_class("FunkinTypeText", func(a): return TypeTextShim.make_type_text(a))
+	G.register_class("FlxTypeText", func(a): return TypeTextShim.make_type_text(a))
+	G.register_class("IntervalShake", func(_a): return IntervalShakeShim.new())
+	G.register_class("PreferencesMenu", func(_a): return PreferencesMenuShim.new(null))
+	for anim_cls in ["Timeline", "Layer", "Frame", "AtlasInstance", "FlxMatrix", "RenderTexture"]:
+		var ac: String = anim_cls
+		G.register_class(ac, func(_a): return QuietShim.new(ac).with({"layers": [], "frames": [], "frameIndices": [], "elements": [], "_bitmaps": [], "duration": 1, "frameCount": 1, "currentFrame": 0, "visible": true, "matrix": null, "_bounds": FlxRectClass.make(0, 0, 1, 1)}))
 	G.register_global("SongRegistry", SongRegistryShim.new())
 	G.register_class("FlxPoint", func(a): return VecShim.local(HxApi.arg(a, 0), HxApi.arg(a, 1)))
 	G.register_class("Sequence", func(a): return SequenceShim.create(a[0] if a.size() > 0 else [], a[1] if a.size() > 1 else true))
@@ -83,7 +99,7 @@ static func install() -> void:
 		var rs := ShaderShim.stub("FlxRuntimeShader")
 		rs.hx_super_new(a)
 		return rs)
-	for stub in ["OverlayBlend", "RuntimeRainShader", "DropShadowShader", "BlurFilter", "AdjustColorShader", "BlendModeEffect"]:
+	for stub in ["OverlayBlend", "RuntimeRainShader", "DropShadowShader", "BlurFilter", "DropShadowFilter", "Grayscale", "AdjustColorShader", "BlendModeEffect"]:
 		var nm: String = stub
 		G.register_class(nm, func(_a): return ShaderShim.stub(nm))
 	G.register_class("ShaderFilter", func(a):
@@ -139,6 +155,8 @@ static func make_host(base: String, args: Array) -> Object:
 			return g
 		"FlxRuntimeShader", "FlxShader", "FlxGraphicsShader":
 			return ShaderShim.new()
+		"Strumline":
+			return QuietShim.new(base).with({"onNoteIncoming": SignalShim.new(), "strumlineNotes": GroupShim.new(), "notes": GroupShim.new(), "holdNotes": GroupShim.new()})
 	return QuietShim.new(base)
 
 static func make_tiled(a: Array):
@@ -256,6 +274,20 @@ class GroupShim extends Shim:
 				if n is FunkinSprite and n.get_parent() == node:
 					n.world_pos.y += dy
 					n.position.y = n.world_pos.y
+	var _cam_list: Array = []
+	func hx_get_cameras() -> Array: return _cam_list
+	func hx_set_cameras(v) -> void:
+		_cam_list = v if v is Array else ([v] if v != null else [])
+		for m in members:
+			if m is HxApi.SpriteShim: m.hx_set_cameras(_cam_list)
+			elif m is GroupShim: m.hx_set_cameras(_cam_list)
+		var which := "game"
+		if _cam_list.size() > 0 and _cam_list[0] is HxApi.CameraShim:
+			which = _cam_list[0].which
+		node.set_meta("hx_cam", which)
+		var p = HxApi.play_state
+		if p and is_instance_valid(p) and node.is_inside_tree():
+			p.hx_place_object(node)
 	func hx_get_zIndex() -> int: return node.z_index
 	func hx_set_zIndex(v) -> void: node.z_index = clampi(int(HxApi.num(v)), -4096, 4096)
 	func hx_get_visible() -> bool: return node.visible
@@ -1296,7 +1328,9 @@ class FlxMathShim extends Shim:
 		return round(HxApi.num(v) * m) / m
 	func inBounds(v = 0.0, lo = 0.0, hi = 0.0) -> bool: return HxApi.num(v) >= HxApi.num(lo) and HxApi.num(v) <= HxApi.num(hi)
 	func hx_get_MAX_VALUE_FLOAT() -> float: return 1.79e308
+	func hx_get_MIN_VALUE_FLOAT() -> float: return 5e-324
 	func hx_get_MAX_VALUE_INT() -> int: return 2147483647
+	func hx_get_MIN_VALUE_INT() -> int: return -2147483648
 
 class MathUtilShim extends Shim:
 	func hx_type_name() -> String: return "MathUtil"
@@ -1987,6 +2021,9 @@ class StrumlineShim extends NodeShim:
 ## funkin.effects.IntervalShake.shake(object, duration, interval, startIntensity, endIntensity, ...)
 class IntervalShakeShim extends Shim:
 	func hx_type_name() -> String: return "IntervalShake"
+	func start(obj = null, duration = 1.0, interval = 0.04, start_i = 0.0, end_i = 0.0, ease = null, done = null, prog = null):
+		return shake(obj, duration, interval, start_i, end_i, ease, done, prog)
+	func stop() -> void: pass
 	func shake(obj = null, duration = 1.0, interval = 0.04, start_i = 0.0, end_i = 0.0, _ease = null, done = null, _prog = null):
 		var node := HxShims.node_of(obj)
 		if node == null:
@@ -2578,6 +2615,13 @@ class SongMenuItemShim extends Shim:
 	func checkWeek(_id = "") -> void:
 		if cap and cap.week_text: cap.week_text.visible = true
 		if cap and cap.week_type_spr: cap.week_type_spr.visible = false
+	func hx_m_add(obj = null):
+		var n := HxShims.node_of(obj)
+		if n and cap and is_instance_valid(cap):
+			if n.get_parent(): n.get_parent().remove_child(n)
+			cap.add_child(n)
+		return obj
+	func hx_call_any(_n: String, _a: Array): return null
 
 class FreeplayStateShim extends Shim:
 	var fp: Node
@@ -2599,6 +2643,25 @@ class FreeplayStateShim extends Shim:
 	func hx_get_diffSelRight(): return HxApi.SpriteShim.wrap(fp.sel_right) if fp and is_instance_valid(fp) else null
 	func hx_get_funnyCam(): return HxBridge.globals["FlxG"].camera
 	func hx_get_controls(): return QuietShim.new("Controls").with({"active": true})
+	func hx_get_songs() -> Array:
+		var out: Array = []
+		if fp and is_instance_valid(fp):
+			for c in fp.capsules:
+				if c is FreeplayCapsule and c.entry != null:
+					out.append(QuietShim.new("FreeplaySongData").with({
+						"levelId": str(c.entry.get("level", "")),
+						"songId": str(c.entry.get("id", "")),
+						"songName": str(c.entry.get("name", "")),
+						"data": QuietShim.new("Song").with({"id": str(c.entry.get("id", ""))}),
+					}))
+		return out
+	func hx_set_songs(_v) -> void: pass
+	func hx_get_curSelected() -> int:
+		if fp and is_instance_valid(fp) and "selected" in fp: return int(fp.selected)
+		return 0
+	func hx_set_curSelected(v) -> void:
+		if fp and is_instance_valid(fp) and "selected" in fp: fp.selected = int(HxApi.num(v))
+	func changeSelection(_delta = 0, _force = false) -> void: pass
 
 
 ## funkin.util.assets.FlxAnimationUtil: batch-add character/prop animations to a FunkinSprite/Bopper.
@@ -2673,6 +2736,10 @@ class MiddleNoteAlign:
 		if spr == null or not is_instance_valid(spr) or not spr.is_inside_tree(): return
 		if _inst != ss:
 			_inst = ss; _last_x = INF; _last_y = INF
+		# Draw order: the player strumline sits at z 1001 on the HUD, script HUD objects at 0, so the middle
+		# receptor / its notes were hidden behind down/up. Keep them just above the strumline.
+		var top_z: int = int(sl.z_index) + 1
+		if spr.get_parent() == sl.get_parent() and spr.z_index < top_z: spr.z_index = top_z
 		# target: midpoint of the down/up receptors (screen space), mapped into the receptor's own (HUD) space
 		var c1: Vector2 = TouchUtilShim._node_screen_rect(sl.strums[1]).get_center()
 		var c2: Vector2 = TouchUtilShim._node_screen_rect(sl.strums[2]).get_center()
@@ -2703,6 +2770,8 @@ class MiddleNoteAlign:
 			for n in notes:
 				if n == null: continue
 				_s(n, "x", cx - _f(n, "width") * 0.5)
+				if n is Object and "spr" in n and is_instance_valid(n.spr) and n.spr.get_parent() == sl.get_parent() and n.spr.z_index < top_z:
+					n.spr.z_index = top_z
 				var ny := _f(n, "y")
 				var key := "mn_y"
 				if n is Object and n.has_meta(key) and absf(ny - float(n.get_meta(key))) < 0.01: continue
@@ -2762,34 +2831,55 @@ class OptionsCodexShim extends Shim:
 	func setPage(name = "options") -> void:
 		switchPage(name)
 	func addPage(name = "", page = null):
+		if page is PreferencesMenuShim and page.state == null:
+			page.state = state
 		pages[str(name)] = page
 		return page
 	func hx_call_any(_n: String, _a: Array): return null
 
+class MenuTypedListShim extends Shim:
+	var members: Array = []
+	func hx_type_name() -> String: return "MenuTypedList"
+	func hx_get_members() -> Array: return members
+	func hx_get_length() -> int: return members.size()
+	func clear() -> void: members.clear()
+	func append(v) -> void: members.append(v)
+	func getItem(name = ""):
+		var nm := str(name)
+		for m in members:
+			if m is Dictionary and str(m.get("name", "")) == nm: return m
+		return null
+	func hx_call_any(_n: String, _a: Array): return null
+
 class OptionsPageShim extends Shim:
 	var state: Node = null
-	var items := []
+	var items := MenuTypedListShim.new()
 	var onExit := SignalShim.new()
 	func _init(s: Node = null) -> void:
 		state = s
 	func hx_type_name() -> String: return "OptionsMenu"
 	func hx_class_path() -> String: return "funkin.ui.options.OptionsMenu"
-	func hx_get_items() -> Array: return items
+	func hx_get_items(): return items
+	func createItem(label = "", cb = null, _fire = false):
+		var entry := {"name": str(label), "callback": cb, "y": 0.0}
+		items.members.append(entry)
+		return entry
 	func hx_call_any(_n: String, _a: Array): return null
 
 class PreferencesMenuShim extends Shim:
 	var state: Node = null
-	var items := []
-	var preferenceItems := []
+	var items := MenuTypedListShim.new()
+	var preferenceItems := MenuTypedListShim.new()
 	var preferenceDesc := []
 	var onExit := SignalShim.new()
 	func _init(s: Node = null) -> void:
 		state = s
 	func hx_type_name() -> String: return "PreferencesMenu"
 	func hx_class_path() -> String: return "funkin.ui.options.PreferencesMenu"
-	func hx_get_items() -> Array: return items
-	func hx_get_preferenceItems() -> Array: return preferenceItems
+	func hx_get_items(): return items
+	func hx_get_preferenceItems(): return preferenceItems
 	func hx_get_preferenceDesc() -> Array: return preferenceDesc
+	func hx_set_preferenceDesc(v) -> void: preferenceDesc = v if v is Array else []
 	func createPrefItemCheckbox(prefName = "", prefDesc = "", onChange = null, defaultValue = false):
 		if state and is_instance_valid(state) and state.has_method("add_mod_pref_checkbox"):
 			var entry: Dictionary = state.add_mod_pref_checkbox(str(prefName), str(prefDesc), onChange, bool(defaultValue))
@@ -2831,6 +2921,247 @@ class PreferencesMenuShim extends Shim:
 			preferenceDesc.append(str(prefDesc))
 			return entry
 		return null
-	func createPrefSeparator(_text = ""):
+	func createPrefSeparator(text = ""):
+		if state and is_instance_valid(state) and state.has_method("add_mod_pref_section"):
+			return state.add_mod_pref_section(str(text))
 		return null
+	func createPrefHeader(text = ""):
+		return createPrefSeparator(text)
+	func createPrefCategory(text = ""):
+		return createPrefSeparator(text)
 	func hx_call_any(_n: String, _a: Array): return null
+
+# ------------------------------------------------------------------ FlxRect / List / FlxObject / FlxBar / TypeText / DataAssets / LevelRegistry
+class FlxRectClass extends Shim:
+	func hx_type_name() -> String: return "FlxRect"
+	static func make(x = 0.0, y = 0.0, w = 0.0, h = 0.0) -> QuietShim:
+		return QuietShim.new("FlxRect").with({"x": HxApi.num(x), "y": HxApi.num(y), "width": HxApi.num(w), "height": HxApi.num(h)})
+	func hx_m_get(x = 0.0, y = 0.0, w = 0.0, h = 0.0): return FlxRectClass.make(x, y, w, h)
+	func weak(x = 0.0, y = 0.0, w = 0.0, h = 0.0): return FlxRectClass.make(x, y, w, h)
+
+class DataAssetsShim extends Shim:
+	func hx_type_name() -> String: return "DataAssets"
+	func listDataFilesInPath(subpath = "") -> Array:
+		var sub := str(subpath).trim_prefix("/").trim_suffix("/")
+		var seen := {}
+		var out: Array = []
+		var prefix := "data/" + sub + "/" if sub != "" else "data/"
+		var res_prefix := "res://assets/" + prefix
+		for rel in Paths._mod_files.keys():
+			var s := str(rel)
+			if s.begins_with(res_prefix) and s.ends_with(".json"):
+				var rest := s.substr(res_prefix.length())
+				if not rest.contains("/"):
+					var id := rest.get_basename()
+					if not seen.has(id): seen[id] = true; out.append(id)
+		var da := DirAccess.open("res://assets/" + prefix)
+		if da:
+			da.list_dir_begin()
+			var fn := da.get_next()
+			while fn != "":
+				if not da.current_is_dir() and fn.ends_with(".json"):
+					var id2 := fn.get_basename()
+					if not seen.has(id2): seen[id2] = true; out.append(id2)
+				fn = da.get_next()
+		out.sort()
+		return out
+
+class LevelRegistryShim extends Shim:
+	func hx_type_name() -> String: return "LevelRegistry"
+	func hx_get_instance(): return self
+	func listBaseGameEntryIds() -> Array:
+		return ["tutorial", "week1", "week2", "week3", "week4", "week5", "week6", "week7", "weekend1"]
+	func listEntryIds() -> Array:
+		var out := listBaseGameEntryIds()
+		for id in DataAssetsShim.new().listDataFilesInPath("levels"):
+			if not out.has(id): out.append(id)
+		return out
+	func fetchEntry(id = ""): return QuietShim.new("Level").with({"id": str(id)})
+
+class FunkinActionShim extends Shim:
+	func hx_type_name() -> String: return "FunkinAction"
+	func hx_get_lastDeviceUsed() -> String:
+		return "TOUCH" if Save.use_touch() else "KEYBOARD"
+
+class HxListShim extends Shim:
+	var _items: Array = []
+	func hx_type_name() -> String: return "List"
+	func hx_get_length() -> int: return _items.size()
+	func hx_m_add(v = null) -> void: _items.append(v)
+	func push(v = null) -> void: _items.push_front(v)
+	func pop(): return _items.pop_front() if not _items.is_empty() else null
+	func first(): return _items[0] if not _items.is_empty() else null
+	func last(): return _items[_items.size() - 1] if not _items.is_empty() else null
+	func isEmpty() -> bool: return _items.is_empty()
+	func clear() -> void: _items.clear()
+	func hx_m_remove(v = null) -> bool:
+		var idx := _items.find(v)
+		if idx >= 0: _items.remove_at(idx); return true
+		return false
+	func iterator() -> Array: return _items.duplicate()
+	func join(sep = ",") -> String: return HxInterp.to_str_array(_items, str(sep))
+	func toString() -> String: return "{" + join(", ") + "}"
+
+class FlxObjectShim extends Shim:
+	var x := 0.0
+	var y := 0.0
+	var width := 0.0
+	var height := 0.0
+	var active := true
+	var visible := true
+	var alive := true
+	var exists := true
+	var scrollFactor: VecShim = VecShim.local(1.0, 1.0)
+	var velocity: VecShim = VecShim.local(0.0, 0.0)
+	var acceleration: VecShim = VecShim.local(0.0, 0.0)
+	var cameras: Array = []
+	static func make(a: Array) -> FlxObjectShim:
+		var o := FlxObjectShim.new()
+		o.x = HxApi.arg(a, 0)
+		o.y = HxApi.arg(a, 1)
+		o.width = HxApi.arg(a, 2)
+		o.height = HxApi.arg(a, 3)
+		return o
+	func hx_type_name() -> String: return "FlxObject"
+	func setPosition(nx = 0.0, ny = 0.0) -> void: x = HxApi.num(nx); y = HxApi.num(ny)
+	func setSize(w = 0.0, h = 0.0) -> void: width = HxApi.num(w); height = HxApi.num(h)
+	func getMidpoint(_p = null): return VecShim.local(x + width * 0.5, y + height * 0.5)
+	func getPosition(_p = null): return VecShim.local(x, y)
+	func destroy() -> void: alive = false; exists = false
+	func kill() -> void: alive = false; exists = false
+	func revive() -> void: alive = true; exists = true
+	func hx_call_any(_n: String, _a: Array): return null
+
+class FlxBarShim extends HxApi.SpriteShim:
+	var _fill_dir := 0
+	var _bar_w := 100.0
+	var _bar_h := 10.0
+	var _min := 0.0
+	var _max := 100.0
+	var _val := 0.0
+	static func make_bar(a: Array) -> FlxBarShim:
+		var s := FunkinSprite.new()
+		HxApi.track_node(s)
+		var sh := FlxBarShim.new()
+		sh.spr = s
+		sh.animation = HxApi.AnimShim.new()
+		sh.animation.owner = sh
+		s.set_meta("hx_shim", sh)
+		s.world_pos = Vector2(HxApi.arg(a, 0), HxApi.arg(a, 1))
+		s.position = s.world_pos
+		sh._fill_dir = int(HxApi.num(a[2], 0)) if a.size() > 2 and a[2] != null else 0
+		sh._bar_w = HxApi.num(a[3], 100.0) if a.size() > 3 and a[3] != null else 100.0
+		sh._bar_h = HxApi.num(a[4], 10.0) if a.size() > 4 and a[4] != null else 10.0
+		if a.size() > 7 and a[7] != null: sh._min = HxApi.num(a[7], 0.0)
+		if a.size() > 8 and a[8] != null: sh._max = HxApi.num(a[8], 100.0)
+		return sh
+	func hx_type_name() -> String: return "FlxBar"
+	func createImageBar(_empty = null, fill = null, _empty_bg = 0, _fill_bg = 0):
+		if not _ok(): return self
+		if fill != null and str(fill) != "":
+			loadGraphic(str(fill))
+		else:
+			makeGraphic(_bar_w, _bar_h, 0xFFFFFFFF)
+		_update_clip()
+		return self
+	func createFilledBar(_empty = 0xFF000000, fill = 0xFF00FF00, _border = false, _bcol = 0xFFFFFFFF):
+		if not _ok(): return self
+		makeGraphic(_bar_w, _bar_h, fill)
+		_update_clip()
+		return self
+	func setRange(lo = 0.0, hi = 100.0) -> void:
+		_min = HxApi.num(lo, 0.0)
+		_max = HxApi.num(hi, 100.0)
+		_update_clip()
+	func hx_get_value() -> float: return _val
+	func hx_set_value(v) -> void:
+		_val = HxApi.num(v, 0.0)
+		_update_clip()
+	func hx_get_percent() -> float:
+		var span := _max - _min
+		return clampf((_val - _min) / span, 0.0, 1.0) * 100.0 if span > 0.0 else 0.0
+	func hx_set_percent(p) -> void:
+		_val = _min + clampf(HxApi.num(p, 0.0) / 100.0, 0.0, 1.0) * (_max - _min)
+		_update_clip()
+	func _update_clip() -> void:
+		if not _ok(): return
+		var span := _max - _min
+		var frac := clampf((_val - _min) / span, 0.0, 1.0) if span > 0.0 else 0.0
+		var w := spr.flx_graphic_size.x if spr.flx_graphic_size.x > 0.0 else _bar_w
+		var h := spr.flx_graphic_size.y if spr.flx_graphic_size.y > 0.0 else _bar_h
+		match _fill_dir:
+			3: # BOTTOM_TO_TOP
+				var fh := h * frac
+				spr.clip_obj = FlxRectClass.make(0.0, h - fh, w, fh)
+			2: # TOP_TO_BOTTOM
+				spr.clip_obj = FlxRectClass.make(0.0, 0.0, w, h * frac)
+			1: # RIGHT_TO_LEFT
+				var fw := w * frac
+				spr.clip_obj = FlxRectClass.make(w - fw, 0.0, fw, h)
+			_: # LEFT_TO_RIGHT
+				spr.clip_obj = FlxRectClass.make(0.0, 0.0, w * frac, h)
+		spr.queue_redraw()
+
+class TypeTextShim extends HxApi.TextShim:
+	var sounds: Array = []
+	var prefix := ""
+	var completeCallback = null
+	var eraseCallback = null
+	var delay := 0.05
+	var _full_text := ""
+	var _tw: Tween = null
+	static func make_type_text(a: Array) -> TypeTextShim:
+		var s := HxTextSprite.new()
+		HxApi.track_node(s)
+		var sh := TypeTextShim.new()
+		sh.spr = s
+		sh.t = s
+		sh.animation = HxApi.AnimShim.new()
+		sh.animation.owner = sh
+		s.set_meta("hx_shim", sh)
+		s.world_pos = Vector2(HxApi.arg(a, 0), HxApi.arg(a, 1))
+		s.position = s.world_pos
+		sh.hx_set_fieldWidth(HxApi.arg(a, 2))
+		sh._full_text = str(a[3]) if a.size() > 3 and a[3] != null else ""
+		sh.hx_set_text(sh._full_text)
+		sh.hx_set_size(HxApi.arg(a, 4, 16))
+		return sh
+	func hx_type_name() -> String: return "FunkinTypeText"
+	func hx_get_sounds() -> Array: return sounds
+	func hx_set_sounds(v) -> void: sounds = v if v is Array else []
+	func resetText(txt = "") -> void:
+		_full_text = str(txt)
+		if _ok(): hx_set_text("")
+	func start(d = null, _force = false, _auto_erase = false, _skip_keys = null, cb = null) -> void:
+		if d != null: delay = HxApi.num(d, 0.05)
+		if cb != null: completeCallback = cb
+		if _tw and _tw.is_valid(): _tw.kill()
+		if not _ok(): return
+		var full := prefix + _full_text
+		var n := full.length()
+		if n == 0 or delay <= 0.0 or not t.is_inside_tree():
+			hx_set_text(full)
+			if completeCallback != null: _fire_cb(completeCallback)
+			return
+		_tw = t.create_tween()
+		var dur := maxf(0.05, float(n) * delay)
+		_tw.tween_method(func(k: int):
+			if _ok():
+				hx_set_text(full.substr(0, clampi(k, 0, n)))
+		, 0, n, dur)
+		_tw.tween_callback(func():
+			if completeCallback != null: _fire_cb(completeCallback)
+		)
+	func _fire_cb(fn) -> void:
+		if fn is HxInterp.HxFunction: fn.call_v([])
+		elif fn is Callable: fn.call()
+	func skip() -> void:
+		if _tw and _tw.is_valid(): _tw.kill()
+		if _ok(): hx_set_text(prefix + _full_text)
+		if completeCallback != null: _fire_cb(completeCallback)
+	func erase(_d = null, _force = false, _skip = null, cb = null) -> void:
+		if _tw and _tw.is_valid(): _tw.kill()
+		if _ok(): hx_set_text("")
+		if cb != null: _fire_cb(cb)
+		elif eraseCallback != null: _fire_cb(eraseCallback)
+

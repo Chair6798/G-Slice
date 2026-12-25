@@ -51,10 +51,7 @@ func tokenize() -> Array:
 			var word := src.substr(start, pos - start)
 			var rest := ""
 			if word == "#if" or word == "#elseif":
-				var e := pos
-				while e < n and src[e] != "\n": e += 1
-				rest = src.substr(pos, e - pos).strip_edges()
-				pos = e
+				rest = _read_pp_cond()
 			raw.append(["pp", word, line, rest])
 			continue
 		if c == "\"" or c == "'":
@@ -99,6 +96,29 @@ func _skip_metadata() -> void:
 			elif src[pos] == "\n": line += 1
 			pos += 1
 
+func _read_pp_cond() -> String:
+	var n := src.length()
+	while pos < n and (src[pos] == " " or src[pos] == "\t"):
+		pos += 1
+	var s := pos
+	while pos < n and (src[pos] == "!" or src[pos] == " " or src[pos] == "\t"):
+		pos += 1
+	if pos < n and src[pos] == "(":
+		var depth := 0
+		while pos < n:
+			if src[pos] == "(": depth += 1
+			elif src[pos] == ")":
+				depth -= 1
+				if depth == 0:
+					pos += 1
+					break
+			elif src[pos] == "\n": line += 1
+			pos += 1
+	else:
+		while pos < n and _is_id_char(src[pos]):
+			pos += 1
+	return src.substr(s, pos - s).strip_edges()
+
 func _read_string(q: String) -> Array:
 	var start_line := line
 	pos += 1
@@ -106,6 +126,38 @@ func _read_string(q: String) -> Array:
 	var n := src.length()
 	while pos < n and src[pos] != q:
 		var c := src[pos]
+		if q == "'" and c == "$" and pos + 1 < n and src[pos + 1] == "$":
+			out += "$"
+			pos += 2
+			continue
+		if q == "'" and c == "$" and pos + 1 < n and src[pos + 1] == "{":
+			out += "${"
+			pos += 2
+			var depth := 1
+			while pos < n and depth > 0:
+				var ic := src[pos]
+				if ic == "'" or ic == "\"":
+					var iq := ic
+					out += ic
+					pos += 1
+					while pos < n and src[pos] != iq:
+						if src[pos] == "\\" and pos + 1 < n:
+							out += src.substr(pos, 2)
+							pos += 2
+							continue
+						if src[pos] == "\n": line += 1
+						out += src[pos]
+						pos += 1
+					if pos < n:
+						out += src[pos]
+						pos += 1
+					continue
+				if ic == "{": depth += 1
+				elif ic == "}": depth -= 1
+				elif ic == "\n": line += 1
+				out += ic
+				pos += 1
+			continue
 		if c == "\\" and pos + 1 < n:
 			var e := src[pos + 1]
 			match e:

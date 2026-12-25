@@ -112,8 +112,12 @@ func _change_level(d: int, sound := true) -> void:
 		tracks += (song.get_song_name() if song else s).to_upper() + "\n"
 	tracks_label.text = tracks
 	for p in prop_sprites:
-		p.queue_free()
+		if is_instance_valid(p):
+			if p.get_parent() != null:
+				p.get_parent().remove_child(p)
+			p.free()
 	prop_sprites.clear()
+	Paths.evict_unreferenced_textures()
 	var props: Array = lv.get("props", [])
 	for i in props.size():
 		var pd: Dictionary = props[i]
