@@ -1,0 +1,14 @@
+[remap]
+
+importer="godot_vlc.subtitle"
+type="VLCSubtitle"
+uid="uid://ndgdvitgv3my"
+path="res://.godot/imported/santa-emotions.srt-9e3eab38a2a1164f588a02c2fe6cb4ed.res"
+
+[deps]
+
+source_file="res://assets/preload/data/songs/eggnog/subtitles/santa-emotions.srt"
+dest_files=["res://.godot/imported/santa-emotions.srt-9e3eab38a2a1164f588a02c2fe6cb4ed.res"]
+
+[params]
+

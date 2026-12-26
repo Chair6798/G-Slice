@@ -82,7 +82,7 @@ func _ready() -> void:
 
 	var list_top := 96.0
 	if OS.get_name() == "Android":
-		var hint := MenuBase.make_label("Files app: sidebar > FNF Godot > mods", 14)
+		var hint := MenuBase.make_label("Files app: sidebar > G-Slice > mods", 14)
 		hint.position = Vector2(left_x, 88)
 		hint.size = Vector2(content_w, 22)
 		hint.clip_text = true

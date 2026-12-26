@@ -1,0 +1,14 @@
+[remap]
+
+importer="godot_vlc.subtitle"
+type="VLCSubtitle"
+uid="uid://k52kic4d58ph"
+path="res://.godot/imported/end-cutscene-pico.srt-87ce75f72fbe8fb207a33c4aa9c572f6.res"
+
+[deps]
+
+source_file="res://assets/preload/data/songs/stress/subtitles/end-cutscene-pico.srt"
+dest_files=["res://.godot/imported/end-cutscene-pico.srt-87ce75f72fbe8fb207a33c4aa9c572f6.res"]
+
+[params]
+

@@ -91,20 +91,23 @@ func setup_character(id: String, type: String, load_script := true) -> bool:
 			# Multi-atlas characters (pico-playable): flixel-animate draws each atlas's frame-label animation
 			# translated by ITS OWN main-timeline bounds, the main atlas's shift (content_shift) is only right
 			# for main-atlas frames. Store the difference per frame (pico's intro/cock/shoot were ~too high).
-			if rt == "multianimateatlas" and a["assetPath"] != "" and a["assetPath"] != data["assetPath"] \
+			var from_other: bool = a["assetPath"] != "" and a["assetPath"] != data["assetPath"]
+			if rt == "multianimateatlas" and not _atlas_has_label(atlas, a["prefix"], a["animType"] == "symbol"):
+				# FlxAnimateFrames.combineAtlas: a frame label missing from the main timeline is looked up in the
+				# other merged atlases (QT Rewired pico-qt danceLeft-alt/danceRight-alt "dance" live in
+				# characters/PICO/all but name no assetPath), and plays on that atlas's own timeline.
+				var found := _multiatlas_label_lookup(a["prefix"], a["frameIndices"], a["animType"] == "symbol")
+				if not found.is_empty():
+					atlas = found[0]
+					frames = found[1]
+					from_other = true
+			if rt == "multianimateatlas" and from_other \
 					and not frames.is_empty() and not frames[0].get("symbol_aligned", false):
 				var main_a := AnimateAtlas.get_atlas(Paths.image(str(data["assetPath"]), ""))
 				if main_a and main_a != atlas:
-					var d: Vector2 = main_a.main_bounds().position - atlas.main_bounds().position
-					if OS.get_cmdline_user_args().has("--singlog"):
-						print("[atlas-shift] ", id, " ", a["name"], " ", d)
-					if d != Vector2.ZERO:
-						var shifted: Array = []
-						for fr in frames:
-							var f2: Dictionary = fr.duplicate()
-							f2["atlas_shift"] = d
-							shifted.append(f2)
-						frames = shifted
+					# Applied after the loop (see _apply_pending_atlas_shifts): main_bounds() can then reuse
+					# the frame bounds recorded by build_frames instead of rendering whole timelines again.
+					_pending_atlas_shift.append([a["name"], atlas, main_a])
 		else:
 			var sp: SparrowAtlas
 			if rt == "packer":
@@ -123,6 +126,7 @@ func setup_character(id: String, type: String, load_script := true) -> bool:
 		add_frames_anim(a["name"], frames, a["frameRate"], a["looped"], a["offsets"])
 		if a.get("flipX", false): anims[a["name"]]["flip_x"] = true
 		if a.get("flipY", false): anims[a["name"]]["flip_y"] = true
+	_apply_pending_atlas_shifts()
 	has_dance_lr = anims.has("danceLeft") and anims.has("danceRight")
 	# Reference frame = first frame of the idle animation (V-Slice resets to idle before measuring).
 	var idle_name := "danceRight" if has_dance_lr else "idle"
@@ -160,6 +164,66 @@ func setup_character(id: String, type: String, load_script := true) -> bool:
 			frame_changed.connect(func(n: String, f: int): hx_script.call_hx("onAnimationFrame", [n, f, f]))
 	dance(true)
 	return true
+
+
+## Exact frame label (or symbol) present in this atlas, like flixel-animate findFrameLabelIndices.
+func _atlas_has_label(atlas: AnimateAtlas, prefix: String, symbol: bool) -> bool:
+	if atlas == null:
+		return false
+	if symbol:
+		return atlas.symbols.has(prefix)
+	return atlas.labels.has(prefix) or atlas.symbols.has(prefix)
+
+## MultiAnimateAtlasCharacter: label not found in the animation's own atlas -> search the other atlases
+## merged into the character (main atlas first, then sub-atlases in animation order). [] or [atlas, frames].
+func _multiatlas_label_lookup(prefix: String, indices: Array, symbol: bool) -> Array:
+	var assets: Array = [str(data["assetPath"])]
+	for b in data["animations"]:
+		var ap := str(b["assetPath"])
+		if ap != "" and not assets.has(ap) and str(b.get("renderType", "")) != "sparrow":
+			assets.append(ap)
+	for ap in assets:
+		var adir := Paths.image(ap, "")
+		if not Paths.exists(adir + "/Animation.json"):
+			continue
+		var at: AnimateAtlas = _atlas_by_dir.get(adir, null)
+		if at == null:
+			at = AnimateAtlas.get_atlas(adir)
+		if at == null:
+			continue
+		_atlas_by_dir[adir] = at
+		if not _atlases.has(at):
+			_atlases.append(at)
+		if not _atlas_has_label(at, prefix, symbol):
+			continue
+		var fr: Array = at.build_frames(prefix, indices, symbol)
+		if not fr.is_empty():
+			return [at, fr]
+	return []
+
+## Multi-atlas alignment shifts, deferred until every animation of the character is built.
+var _pending_atlas_shift: Array = []
+func _apply_pending_atlas_shifts() -> void:
+	for item in _pending_atlas_shift:
+		var aname: String = item[0]
+		var atlas: AnimateAtlas = item[1]
+		var main_a: AnimateAtlas = item[2]
+		if not anims.has(aname):
+			continue
+		var d: Vector2 = main_a.main_bounds().position - atlas.main_bounds().position
+		if OS.get_cmdline_user_args().has("--singlog"):
+			print("[atlas-shift] ", char_id, " ", aname, " ", d)
+		if d == Vector2.ZERO and is_equal_approx(atlas.main_bounds().size.x, main_a.main_bounds().size.x):
+			continue
+		var shifted: Array = []
+		for fr in anims[aname]["frames"]:
+			var f2: Dictionary = (fr as Dictionary).duplicate()
+			f2["atlas_shift"] = d
+			# flixel-animate mirrors around the CURRENT timeline's bounds width (the sub-atlas's own).
+			f2["flip_w"] = atlas.main_bounds().size.x
+			shifted.append(f2)
+		anims[aname]["frames"] = shifted
+	_pending_atlas_shift.clear()
 
 func _multisparrow_lookup(prefix: String, indices: Array) -> Array:
 	var assets: Array = [str(data["assetPath"])]
@@ -261,16 +325,24 @@ func rebuild_atlas_anims() -> void:
 		if atlas == null:
 			continue
 		var frames: Array = atlas.build_frames(a["prefix"], a["frameIndices"], a["animType"] == "symbol")
+		var from_other: bool = a["assetPath"] != "" and a["assetPath"] != data["assetPath"]
+		if rt == "multianimateatlas" and not _atlas_has_label(atlas, a["prefix"], a["animType"] == "symbol"):
+			var found := _multiatlas_label_lookup(a["prefix"], a["frameIndices"], a["animType"] == "symbol")
+			if not found.is_empty():
+				atlas = found[0]
+				frames = found[1]
+				from_other = true
 		if frames.is_empty():
 			continue
-		if rt == "multianimateatlas" and a["assetPath"] != "" and a["assetPath"] != data["assetPath"] \
+		if rt == "multianimateatlas" and from_other \
 				and not frames[0].get("symbol_aligned", false) and main_a != null and main_a != atlas:
 			var d: Vector2 = main_a.main_bounds().position - atlas.main_bounds().position
-			if d != Vector2.ZERO:
+			if d != Vector2.ZERO or not is_equal_approx(atlas.main_bounds().size.x, main_a.main_bounds().size.x):
 				var shifted: Array = []
 				for fr in frames:
 					var f2: Dictionary = fr.duplicate()
 					f2["atlas_shift"] = d
+					f2["flip_w"] = atlas.main_bounds().size.x
 					shifted.append(f2)
 				frames = shifted
 		if anims.has(a["name"]):
@@ -397,8 +469,27 @@ func dance(force := false) -> void:
 				return
 			play("danceRight", true)
 
+## Runs a character script's playAnimation override for a sing pose without letting it replace the
+## animation a module already started (AnimationSuffixEventHandler sets canPlayOtherAnims = false).
+## V-Slice calls the override itself (BaseCharacter.onNoteHit -> playSingAnimation -> playAnimation),
+## and the override body runs before Bopper.playAnimation checks canPlayOtherAnims, so side effects
+## such as skyanxious hiding screamFX still happen.
+func hx_notify_sing_animation(dir: int, miss := false, suffix := "") -> void:
+	if not _hx_routes_play():
+		return
+	var name: String = "sing" + DIRS[dir] + ("miss" if miss else "")
+	if suffix != "" and anims.has(name + "-" + suffix):
+		name = name + "-" + suffix
+	if not anims.has(name):
+		if miss:
+			return
+		name = "sing" + DIRS[dir]
+	_hx_play_anim(name, true)
+
 func play_sing_animation(dir: int, miss := false, suffix := "") -> void:
 	if not can_play_other_anims:
+		# The override still runs in V-Slice; super.playAnimation then bails out on canPlayOtherAnims.
+		hx_notify_sing_animation(dir, miss, suffix)
 		return
 	if anim_locked and not finished:
 		return  # e.g. "scared" played with ignoreOther (V-Slice canPlayOtherAnims)
@@ -464,3 +555,12 @@ func update_character(delta: float, step_length_ms: float, holding := false) -> 
 		if hold_timer > sing_sec and should_stop:
 			hold_timer = 0.0
 			dance(true)
+
+## V-Slice CharacterDataParser.fetchCharacter() dispatches CREATE on the character right after it is built,
+## before Stage.addCharacter() places it: at that moment x/y are still (0, 0) and zIndex is the default.
+## Scripts that spawn props relative to `this.x` / `this.y` in onCreate (Sky Reborn skyanxious
+## skyScreamingFX at this.x + 200, this.y + 280) rely on that, so call this before add_character().
+func hx_dispatch_create() -> void:
+	if hx_script != null and not hx_created:
+		hx_created = true
+		HxBridge.dispatch([hx_script], "onCreate", {})

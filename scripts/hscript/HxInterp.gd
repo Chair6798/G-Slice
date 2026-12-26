@@ -648,6 +648,8 @@ func get_member(obj, name: String, ln: int):
 		return bs
 	if obj is Array:
 		if name == "length": return (obj as Array).size()
+		# Mods treat plain arrays like FlxGroups (MCM Reboot pause: videoSpriteGroup.members.length)
+		if name == "members": return obj
 		var ba := HxBound.new(); ba.obj = obj; ba.name = name
 		return ba
 	if obj is Object:

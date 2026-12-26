@@ -206,12 +206,43 @@ class FlxGShim extends Shim:
 	func hx_get_save():
 		if _save == null:
 			_save = HxShims.FlxSaveShim.new()
-			_save.bind("flixel", "fnf_godot")
+			_save.bind("flixel", "gslice")
 		return _save
 	var _game_shim = null
 	func hx_get_game():
 		if _game_shim == null: _game_shim = FlxGameShim.new()
 		return _game_shim
+	var _touches = null
+	func hx_get_touches():
+		if _touches == null: _touches = HxShims.FlxTouchesShim.new()
+		return _touches
+	## FlxG.resizeGame(width, height): desktop only; on Android / mobile the OS owns the surface.
+	func resizeGame(w = 0, h = 0) -> void:
+		if HxShims.window_locked(): return
+		var wi := int(HxApi.num(w, 0))
+		var hi := int(HxApi.num(h, 0))
+		if wi <= 0 or hi <= 0: return
+		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_WINDOWED: return
+		DisplayServer.window_set_size(Vector2i(wi, hi))
+	## FlxG.switchState(next): next is a state constructor lambda or a state instance.
+	func switchState(next = null) -> void:
+		var target = next
+		if next is HxInterp.HxFunction or next is Callable:
+			target = HxApi.call_any(next, [])
+		var path := HxShims.state_path_of(target)
+		if path == "":
+			HxBridge.warn("FlxG.switchState: unsupported target state")
+			return
+		if path.ends_with("FreeplayState.gd"):
+			GlobalAudio.play_menu_music()
+		Transition.switch_state(path)
+	## FlxG.resetState(): restarts the current state (pause menu "Restart").
+	func resetState() -> void:
+		var ps = HxApi.play_state
+		if ps != null and is_instance_valid(ps) and ps.has_method("_restart"):
+			ps._restart()
+		else:
+			Transition.reload_current()
 	var _state_shim = null
 	func hx_get_state():
 		if Transition.current and Transition.current.has_method("get_hx_state_shim"):
@@ -353,12 +384,64 @@ class CameraShim extends Shim:
 					if m: mats.append(m)
 			if which == "game" and ps.has_method("hx_set_camera_filters"):
 				ps.hx_set_camera_filters(mats)
-	func hx_get_x() -> float: return 0.0
-	func hx_get_y() -> float: return 0.0
+	func hx_get_x() -> float:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			return ps.hud_offset_x if which == "hud" else ps.cam_offset_x
+		return 0.0
+	func hx_set_x(v) -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			if which == "hud": ps.hud_offset_x = HxApi.num(v)
+			else: ps.cam_offset_x = HxApi.num(v)
+	func hx_get_y() -> float:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			return ps.hud_offset_y if which == "hud" else ps.cam_offset_y
+		return 0.0
+	func hx_set_y(v) -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			if which == "hud": ps.hud_offset_y = HxApi.num(v)
+			else: ps.cam_offset_y = HxApi.num(v)
+	func hx_get_angle() -> float:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			return ps.hud_angle if which == "hud" else ps.cam_angle
+		return 0.0
+	func hx_set_angle(v) -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps):
+			if which == "hud": ps.hud_angle = HxApi.num(v)
+			else: ps.cam_angle = HxApi.num(v)
+	func hx_get_bgColor() -> int:
+		var ps = HxApi.play_state
+		return ps.cam_bg_color if ps and is_instance_valid(ps) else 0xFF000000
+	func hx_set_bgColor(v) -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps): ps.cam_bg_color = int(HxApi.num(v))
 	func hx_get_width() -> int: return int(HxApi.tree().root.get_visible_rect().size.x)
 	func hx_get_height() -> int: return int(HxApi.tree().root.get_visible_rect().size.y)
+	## Camera size follows the viewport here; mods resizing the window (MCM Reboot propaganda) just write it.
+	func hx_set_width(_v) -> void: pass
+	func hx_set_height(_v) -> void: pass
 	func hx_get_scroll(): return HxShims.VecShim.local()
-	func stopFX() -> void: pass
+	func stopFade() -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps) and ps.has_method("hx_camera_stop_fade"): ps.hx_camera_stop_fade(which)
+	func stopFlash() -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps) and ps.has_method("hx_camera_stop_flash"): ps.hx_camera_stop_flash()
+	func stopShake() -> void:
+		var ps = HxApi.play_state
+		if ps and is_instance_valid(ps) and ps.has_method("hx_camera_stop_shake"): ps.hx_camera_stop_shake()
+	func stopTween() -> void:
+		var tw_shim = HxBridge.globals.get("FlxTween", null)
+		if tw_shim != null and tw_shim.has_method("cancelTweensOf"): tw_shim.cancelTweensOf(self)
+	func stopFX() -> void:
+		stopFade()
+		stopFlash()
+		stopShake()
 	func follow(_t = null, _s = null, _l = null) -> void: pass
 	func focusOn(_p = null) -> void: pass
 	func setFilters(_f = null) -> void: pass
@@ -388,7 +471,8 @@ class PathsShim extends Shim:
 	func image(key = "", _lib = null) -> String: return Paths.image(str(key) if _lib == null else str(_lib) + ":" + str(key))
 	func json(key = "", _lib = null) -> String: return Paths.data(str(key) + ".json")
 	func animateAtlas(key = "", _lib = null) -> String: return Paths.image(str(key) if _lib == null else str(_lib) + ":" + str(key), "")
-	func getSparrowAtlas(key = "", _lib = null) -> String: return str(key)
+	func getSparrowAtlas(key = "", _lib = null):
+		return HxShims.SparrowAtlasShim.make(str(key))
 	func frag(key = "", _lib = null) -> String: return "frag:" + str(key)
 	func vert(key = "", _lib = null) -> String: return "vert:" + str(key)
 	func videos(key = "", _lib = null) -> String: return "videos/" + str(key)
@@ -397,6 +481,7 @@ class PathsShim extends Shim:
 	func font(key = "", _lib = null) -> String: return "res://assets/fonts/" + str(key)
 	func file(key = "", _lib = null) -> String: return Paths.ROOT + str(key)
 	func hx_get_currentLevel() -> String: return Paths.current_library
+	func setCurrentLevel(level = null) -> void: Paths.current_library = "" if level == null else str(level)
 	func txt(key = "", _lib = null) -> String: return Paths.data(str(key) + ".txt")
 
 class FunkinSoundShim extends Shim:
@@ -458,6 +543,7 @@ class PlayStateShim extends Shim:
 		if _song_shim == null: _song_shim = HxShims.SongShim.make(ps.song, ps.song_id)
 		return _song_shim
 	func hx_get_currentStage(): return ps.stage_host.inst if ps.stage_host and ps.stage_host.inst != null else ps.stage_host
+	func hx_set_currentStage(v) -> void: ps.hx_set_current_stage(v)
 	func hx_get_currentVariation(): return ps.variation
 	func hx_get_currentDifficulty(): return ps.difficulty
 	func hx_get_currentChart():
@@ -466,14 +552,55 @@ class PlayStateShim extends Shim:
 		return HxShims.QuietShim.new("SongDifficulty").with({"song": hx_get_currentSong(),
 			"characters": HxShims.QuietShim.new("SongCharacterData").with(
 			{"player": m.char_player, "girlfriend": m.char_girlfriend, "opponent": m.char_opponent}),
-			"songName": ps.song_id, "difficulty": ps.difficulty, "variation": ps.variation})
+			"songName": ps.song_id, "difficulty": ps.difficulty, "variation": ps.variation, "stage": m.stage})
 	func get_currentChart(): return hx_get_currentChart()
 	func hx_get_health(): return ps.health
 	func hx_set_health(v) -> void: ps.health = HxApi.num(v, 1.0)
 	func hx_get_songScore(): return ps.song_score
 	func hx_set_songScore(v) -> void: ps.song_score = int(HxApi.num(v))
 	func hx_get_isInCutscene(): return ps.hx_in_cutscene
-	func hx_set_isInCutscene(v) -> void: ps.hx_in_cutscene = bool(v)
+	func hx_set_isInCutscene(v) -> void: ps.hx_in_cutscene = bool(v) if v != null else false
+	func hx_get_inCutscene(): return ps.hx_in_cutscene
+	func hx_set_inCutscene(v) -> void: ps.hx_in_cutscene = bool(v) if v != null else false
+	func hx_get_isCutscene(): return ps.hx_in_cutscene
+	func hx_set_isCutscene(v) -> void: ps.hx_in_cutscene = bool(v) if v != null else false
+	func hx_get_stage(): return hx_get_currentStage()
+	func hx_get_persistentUpdate() -> bool: return ps.hx_persistent_update
+	func hx_set_persistentUpdate(v) -> void: ps.hx_persistent_update = bool(v)
+	func hx_get_persistentDraw() -> bool: return ps.hx_persistent_draw
+	func hx_set_persistentDraw(v) -> void: ps.hx_persistent_draw = bool(v)
+	func hx_get_deathCounter() -> int: return ps.hx_death_counter
+	func hx_set_deathCounter(v) -> void: ps.hx_death_counter = int(HxApi.num(v))
+	func hx_get_camFollow(): return CamFollowShim.make(ps)
+	func hx_get_scoreTxt(): return HxShims.NodeShim.of(ps.score_label) if ps.score_label else null
+	func hx_get_opponentStrums():
+		var os = HxShims.StrumlineShim.of_strum(ps.opponent_strumline)
+		return os.hx_get_strumlineNotes() if os else HxShims.QuietShim.new("FlxTypedSpriteGroup").with({"members": [], "length": 0})
+	func hx_get_strumLineNotes():
+		var mems: Array = []
+		for sl in [ps.opponent_strumline, ps.player_strumline]:
+			if sl and "strums" in sl:
+				for st in sl.strums: mems.append(SpriteShim.wrap(st))
+		return HxShims.QuietShim.new("FlxTypedSpriteGroup").with({"members": mems, "length": mems.size()})
+	func hx_get_notes():
+		var mems: Array = []
+		for n in ps.player_notes:
+			if not n.has_been_hit and not n.has_missed:
+				mems.append(ps._note_event(n, true))
+		for n in ps.opponent_notes:
+			if not n.has_been_hit and not n.has_missed:
+				mems.append(ps._note_event(n, false))
+		return HxShims.QuietShim.new("FlxTypedSpriteGroup").with({"members": mems, "length": mems.size()})
+	func hx_get_members() -> Array:
+		var out: Array = []
+		for o in ps.hx_screen_objects:
+			if o != null and is_instance_valid(o):
+				out.append(SpriteShim.wrap(o) if o is FunkinSprite else o)
+		if ps.stage != null and is_instance_valid(ps.stage):
+			for o in ps.stage.world_objects:
+				if o != null and is_instance_valid(o):
+					out.append(SpriteShim.wrap(o) if o is FunkinSprite else o)
+		return out
 	func hx_set_isInCountdown(v) -> void: ps.hx_set_is_in_countdown(bool(v))
 	func hx_get_isInCountdown() -> bool: return not ps.song_started and not ps.countdown_held
 	func hx_set_startingSong(_v) -> void: pass
@@ -549,6 +676,12 @@ class PlayStateShim extends Shim:
 	func applyScore(score = 0, rating = "sick", combo_change = 0, is_combo_break = false) -> void:
 		if ps.has_method("hx_apply_score"): ps.hx_apply_score(int(HxApi.num(score)), str(rating), int(HxApi.num(combo_change)), bool(is_combo_break))
 	func hx_m_add(obj = null):
+		var u = HxShims.unwrap(obj)
+		if u is HxApi.StageHost:
+			if u._stg != null and is_instance_valid(u._stg) and u._stg.get_parent() == null and ps.world != null and is_instance_valid(ps.world):
+				ps.world.add_child(u._stg)
+				ps.world.move_child(u._stg, 0)
+			return obj
 		var n := HxShims.node_of(obj)
 		if n:
 			n.set_meta("hx_state_member", true)
@@ -575,11 +708,17 @@ class PlayStateShim extends Shim:
 			i += 1
 		return i
 	func hx_m_remove(obj = null, _splice = false):
+		var u = HxShims.unwrap(obj)
+		if u is HxApi.StageHost:
+			if u._stg != null and is_instance_valid(u._stg) and u._stg.get_parent() != null:
+				u._stg.get_parent().remove_child(u._stg)
+			return obj
 		var n := HxShims.node_of(obj)
 		if n: ps.hx_remove_object(n)
 		return obj
 	func refresh() -> void: pass
 	func resetCamera(_reset_zoom = true, _cancel = true, _snap = true) -> void: ps.cam_pos = ps.cam_follow
+	func resetCameraZoom() -> void: ps.hx_reset_camera_zoom()
 	func tweenCameraToPosition(x = 0.0, y = 0.0, duration = 0.0, ease = null) -> void:
 		ps.hx_tween_camera_to(Vector2(HxApi.num(x), HxApi.num(y)), HxApi.num(duration), ease)
 	func tweenCameraToFollowPoint(duration = 0.0, ease = null) -> void:
@@ -596,9 +735,53 @@ class PlayStateShim extends Shim:
 	func endSong(now = false) -> void: ps.hx_end_song_now(bool(now))
 	func togglePauseButton(show = null) -> void:
 		if ps.pause_button: ps.pause_button.visible = (not ps.pause_button.visible) if show == null else bool(show)
+	## PlayState.openSubState(sub): opens a scripted substate (mod pause menus).
+	func openSubState(sub = null) -> void:
+		if ps != null and is_instance_valid(ps) and ps.has_method("hx_open_substate"):
+			ps.hx_open_substate(sub)
+	func closeSubState() -> void:
+		if ps != null and is_instance_valid(ps) and ps.has_method("hx_close_substate"):
+			ps.hx_close_substate(null)
+	func hx_get_subState():
+		if ps != null and is_instance_valid(ps):
+			return ps.hx_substate_inst
+		return null
+	## Mobile control nodes that only exist on V-Slice mobile builds: null here (scripts guard with try/catch).
+	func hx_get_mobileControls(): return HxShims.QuietShim.new("mobileControls")
+	func hx_get_virtualPad(): return HxShims.QuietShim.new("virtualPad")
+	func hx_get_vpad(): return HxShims.QuietShim.new("vpad")
+	func hx_get_touchPad(): return HxShims.QuietShim.new("touchPad")
+	func hx_get_touchControls(): return HxShims.QuietShim.new("touchControls")
+	func hx_get_hitbox(): return HxShims.NodeShim.of(ps.hitbox) if ps != null and is_instance_valid(ps) and ps.hitbox else HxShims.QuietShim.new("hitbox")
+	func hx_get_noteHitbox(): return hx_get_hitbox()
+	func hx_get_funkinHitbox(): return hx_get_hitbox()
+	func hx_get_mobileHitbox(): return hx_get_hitbox()
+	func hx_get_noteInputManager(): return HxShims.QuietShim.new("noteInputManager")
+	func hx_get_paused() -> bool: return ps.paused if ps != null and is_instance_valid(ps) else false
+	func hx_set_paused(_v) -> void: pass
+	func hx_get_isPaused() -> bool: return hx_get_paused()
+	func hx_set_isPaused(_v) -> void: pass
+	func hx_set_isGamePaused(_v) -> void: pass
+	func resume() -> void: pass
+	func resumeGame() -> void: pass
+	func resumeFromPause() -> void: pass
 	func hx_call_any(name: String, _a: Array):
 		HxBridge.warn("unsupported call PlayState.instance.%s()" % name)
 		return null
+
+class CamFollowShim extends Shim:
+	var ps: Node = null
+	static func make(p: Node) -> CamFollowShim:
+		var s := CamFollowShim.new(); s.ps = p; return s
+	func hx_type_name() -> String: return "FlxObject"
+	func hx_get_x() -> float: return ps.cam_follow.x if ps and is_instance_valid(ps) else 0.0
+	func hx_set_x(v) -> void:
+		if ps and is_instance_valid(ps): ps.cam_follow.x = HxApi.num(v)
+	func hx_get_y() -> float: return ps.cam_follow.y if ps and is_instance_valid(ps) else 0.0
+	func hx_set_y(v) -> void:
+		if ps and is_instance_valid(ps): ps.cam_follow.y = HxApi.num(v)
+	func setPosition(x = 0.0, y = 0.0) -> void:
+		if ps and is_instance_valid(ps): ps.cam_follow = Vector2(HxApi.num(x), HxApi.num(y))
 
 class ConductorClass extends Shim:
 	var _shim := ConductorShim.new()
@@ -624,8 +807,10 @@ class ConductorShim extends Shim:
 	func hx_get_bpm(): return _c().bpm if _c() else 100.0
 	func hx_get_beatLengthMs(): return _c().beat_length_ms if _c() else 600.0
 	func hx_get_stepLengthMs(): return _c().step_length_ms if _c() else 150.0
+	func hx_get_stepLength(): return _c().step_length_ms if _c() else 150.0
+	func hx_get_combinedOffset(): return _c().instrumental_offset if _c() else 0.0
 	func getBeatTimeInMs(beat = 0.0) -> float: return _c().get_beat_time_in_ms(HxApi.num(beat)) if _c() else HxApi.num(beat) * 600.0
-	func getStepTimeInMs(ms = 0.0) -> float: return _c().get_step_time_in_ms(HxApi.num(ms)) if _c() else HxApi.num(ms) / 150.0
+	func getStepTimeInMs(step = 0.0) -> float: return _c().get_time_in_ms(HxApi.num(step)) if _c() else HxApi.num(step) * 150.0 # V-Slice: step -> ms
 	func getTimeInMs(step = 0.0) -> float: return _c().get_time_in_ms(HxApi.num(step)) if _c() else HxApi.num(step) * 150.0
 	func update(t = null, _apply_offsets = true) -> void:
 		if t == null: return
@@ -674,6 +859,7 @@ class ConstantsShim extends Shim:
 	var HEALTH_MIN := 0.0
 	var HEALTH_STARTING := 1.0
 	var HEALTH_SICK_BONUS := 0.03
+	var HEALTH_HOLD_BONUS_PER_SECOND := 0.12
 	var HEALTH_GOOD_BONUS := 0.015
 	var HEALTH_BAD_BONUS := 0.0
 	var HEALTH_SHIT_BONUS := -0.02
@@ -738,7 +924,9 @@ class FlxTweenShim extends Shim:
 		var handle := TweenHandle.new()
 		handle.tw = tw
 		handle.target = obj
-		tw.tween_method(func(t: float):
+		var tw_type := int(HxApi.num(opts.get("type", 8), 8))
+		var dur := maxf(0.0001, HxApi.num(duration, 1.0))
+		var step_fn := func(t: float):
 			var e := t
 			if ease_fn is String: e = HxApi.ease_value(ease_fn, t)
 			elif ease_fn != null: e = float(HxApi.call_any(ease_fn, [t]))
@@ -748,11 +936,19 @@ class FlxTweenShim extends Shim:
 				if (a is int or a is float) and (b is int or b is float):
 					HxApi.write_any(obj, str(k), lerpf(float(a), float(b), e))
 			if opts.get("onUpdate", null) != null:
-				HxApi.call_any(opts["onUpdate"], [handle]),
-			0.0, 1.0, maxf(0.0001, HxApi.num(duration, 1.0)))
-		var cb = opts.get("onComplete", null)
-		if cb != null:
-			tw.tween_callback(func(): HxApi.call_any(cb, [handle]))
+				HxApi.call_any(opts["onUpdate"], [handle])
+		if tw_type == 4: # FlxTweenType.PINGPONG
+			tw.set_loops()
+			tw.tween_method(step_fn, 0.0, 1.0, dur)
+			tw.tween_method(step_fn, 1.0, 0.0, dur)
+		elif tw_type == 2: # FlxTweenType.LOOPING
+			tw.set_loops()
+			tw.tween_method(step_fn, 0.0, 1.0, dur)
+		else:
+			tw.tween_method(step_fn, 0.0, 1.0, dur)
+			var cb = opts.get("onComplete", null)
+			if cb != null:
+				tw.tween_callback(func(): HxApi.call_any(cb, [handle]))
 		active.append(handle)
 		return handle
 	func num(from = 0.0, to = 1.0, duration = 1.0, options = null, update = null):
@@ -840,6 +1036,13 @@ class TweenHandle extends Shim:
 	func cancel() -> void:
 		if tw and tw.is_valid(): tw.kill()
 	func hx_get_finished() -> bool: return tw == null or not tw.is_valid() or not tw.is_running()
+	var _active := true
+	func hx_get_active() -> bool: return _active and tw != null and tw.is_valid()
+	func hx_set_active(v) -> void:
+		_active = bool(v)
+		if tw and tw.is_valid():
+			if _active: tw.play()
+			else: tw.pause()
 
 class FlxTimerShim extends Shim:
 	static var active_timers: Array = []
@@ -1302,9 +1505,15 @@ class SpriteShim extends Shim:
 	func hx_get_angle() -> float: return spr.rotation_degrees if _ok() else 0.0
 	func hx_set_angle(v) -> void:
 		if _ok(): spr.rotation_degrees = HxApi.num(v)
-	func hx_get_zIndex() -> int: return spr.z_index if _ok() else 0
+	func hx_get_zIndex() -> int:
+		if not _ok(): return 0
+		# Stage.add() after the stage was sorted may raise the draw z (see StageHost.hx_m_add); report the script's value.
+		if spr.has_meta("hx_zindex"): return int(spr.get_meta("hx_zindex"))
+		return spr.z_index
 	func hx_set_zIndex(v) -> void:
-		if _ok(): spr.z_index = clampi(int(HxApi.num(v)), -4096, 4096)
+		if not _ok(): return
+		if spr.has_meta("hx_zindex"): spr.remove_meta("hx_zindex")
+		spr.z_index = clampi(int(HxApi.num(v)), -4096, 4096)
 	func hx_get_flipX() -> bool: return spr.flip_x if _ok() else false
 	func hx_set_flipX(v) -> void:
 		if _ok(): spr.flip_x = bool(v)
@@ -1421,6 +1630,8 @@ class SpriteShim extends Shim:
 	var _frames_key = null
 	func hx_get_frames(): return _frames_key
 	func hx_set_frames(v) -> void:
+		if v is HxShims.SparrowAtlasShim:
+			v = v.key
 		if v is String and str(v) != "":
 			_frames_key = v
 			loadSparrow(v)
@@ -2039,12 +2250,29 @@ class StageHost extends Shim:
 			_building = false
 		# V-Slice PlayState.initCharacters then calls Stage.addCharacter for GF, BF, DAD: a stage script that
 		# overrides it (Sky Reborn's theShiftManifest attaches a DropShadowShader rim light there) runs now.
+		_sorted = true
 		if inst != null and inst.has_method_hx("addCharacter"):
 			for pair in [["gf", "CharacterType.GF"], ["bf", "CharacterType.BF"], ["dad", "CharacterType.DAD"]]:
 				var c = _stg.get_character(pair[0])
 				if c != null and is_instance_valid(c):
 					inst.call_hx("addCharacter", [HxApi.char_obj(c), pair[1]])
-	func buildStage() -> void: pass
+	var _created := false
+	var _group_shim = null
+	func buildStage() -> void:
+		if _stg != null and is_instance_valid(_stg) and not _stg._built:
+			_stg.build(_stg.stage_id)
+	func resetStage() -> void:
+		if _stg != null and is_instance_valid(_stg):
+			_stg.reset_stage()
+	func revive() -> void:
+		if _stg != null and is_instance_valid(_stg):
+			_stg.visible = true
+	func hx_get_group():
+		if _group_shim == null:
+			_group_shim = StageGroupShim.new()
+			_group_shim._stg = _stg
+		return _group_shim
+	func hx_get__data(): return _stg.data if _stg != null and is_instance_valid(_stg) else {}
 	## Stage.addCharacter for extra characters (CharacterType.OTHER, e.g. from CharacterDataParser.fetchCharacter):
 	## added to the _stg and dancing on the beat; they do not sing (prototype).
 	func addCharacter(c = null, t = null) -> void:
@@ -2103,11 +2331,28 @@ class StageHost extends Shim:
 	func getGirlfriendPosition(): return HxShims.VecShim.local(_stg.data["characters"].get("gf", {}).get("position", Vector2.ZERO).x, _stg.data["characters"].get("gf", {}).get("position", Vector2.ZERO).y)
 	func getBoyfriendPosition(): return HxShims.VecShim.local(_stg.data["characters"].get("bf", {}).get("position", Vector2.ZERO).x, _stg.data["characters"].get("bf", {}).get("position", Vector2.ZERO).y)
 	func getDadPosition(): return HxShims.VecShim.local(_stg.data["characters"].get("dad", {}).get("position", Vector2.ZERO).x, _stg.data["characters"].get("dad", {}).get("position", Vector2.ZERO).y)
+	## Set once the stage's initial zIndex sort (Stage.onCreate / initCharacters -> refresh) is done.
+	var _sorted := false
 	func hx_m_add(obj = null):
 		var n := HxShims.node_of(obj)
 		if n and n.get_parent() == null:
 			_stg.add_child(n)
 			_stg.world_objects.append(n)
+			if _sorted and n is CanvasItem:
+				# Flixel draws a group in member order: add() appends, so an object added after the last
+				# refresh() is drawn above every existing stage member until the next refresh(), whatever its
+				# zIndex (Sky Reborn theShift spawns candy FlxSprites with zIndex 0 over pinkWorld zIndex 20).
+				# Godot sorts by z_index every frame, so lift the draw z to the current top; equal z keeps
+				# tree order, and the object is the last child.
+				var ci := n as CanvasItem
+				var top := ci.z_index
+				for c in _stg.get_children():
+					if c != n and c is CanvasItem:
+						top = maxi(top, (c as CanvasItem).z_index)
+				if ci.z_index < top:
+					if not ci.has_meta("hx_zindex"):
+						ci.set_meta("hx_zindex", ci.z_index)
+					ci.z_index = top
 		return obj
 	func insert(_pos = 0, obj = null): return hx_m_add(obj)
 	func hx_m_remove(obj = null, _splice = false):
@@ -2121,24 +2366,86 @@ class StageHost extends Shim:
 		for o in _stg.world_objects:
 			out.append(SpriteShim.wrap(o) if o is FunkinSprite else o)
 		return out
-	func refresh() -> void: pass
+	## Stage.refresh(): re-sort every stage member by its zIndex (stable), undoing the draw-order lift of
+	## objects added since the previous refresh.
+	func refresh() -> void:
+		_sorted = true
+		if _stg == null or not is_instance_valid(_stg): return
+		var kids := _stg.get_children()
+		var keyed: Array = []
+		for i in kids.size():
+			var c: Node = kids[i]
+			if c is CanvasItem and (c as CanvasItem).has_meta("hx_zindex"):
+				(c as CanvasItem).z_index = int((c as CanvasItem).get_meta("hx_zindex"))
+				(c as CanvasItem).remove_meta("hx_zindex")
+			var z: int = (c as CanvasItem).z_index if c is CanvasItem else 0
+			keyed.append([z, i, c])
+		keyed.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
+		for j in keyed.size():
+			_stg.move_child(keyed[j][2], j)
 	func pause() -> void: pass
 	func resume() -> void: pass
-	func hx_m_kill() -> void: pass
+	func hx_m_kill() -> void:
+		if _stg != null and is_instance_valid(_stg):
+			_stg.visible = false
+	func destroy() -> void:
+		if _stg != null and is_instance_valid(_stg):
+			_stg.queue_free()
 	func fetchAssetPaths(): return []
 	func scriptCall(fname = "", args = null):
 		if inst != null and inst.has_method_hx(str(fname)):
 			return inst.call_hx(str(fname), args if args is Array else [])
 		return null
-	func hx_get_id() -> String: return str(_stg.data.get("id", ""))
-	func hx_get_stageName() -> String: return str(_stg.data.get("name", ""))
-	func hx_get_camZoom() -> float: return float(_stg.data.get("cameraZoom", 1.0))
-	func hx_get_directory() -> String: return str(_stg.data.get("directory", ""))
+	func hx_get_id() -> String: return str(_stg.data.get("id", "")) if _stg != null and is_instance_valid(_stg) else ""
+	func hx_get_stageName() -> String: return str(_stg.data.get("name", "")) if _stg != null and is_instance_valid(_stg) else ""
+	func hx_get_camZoom() -> float: return float(_stg.data.get("cameraZoom", 1.0)) if _stg != null and is_instance_valid(_stg) else 1.0
+	func hx_set_camZoom(v) -> void:
+		if _stg != null and is_instance_valid(_stg):
+			var z := HxApi.num(v, 1.0)
+			_stg.data["cameraZoom"] = z
+			var ps = HxApi.play_state
+			if ps != null and is_instance_valid(ps) and ps.stage == _stg:
+				ps.stage_zoom = z
+	func hx_get_cameraZoom() -> float: return hx_get_camZoom()
+	func hx_set_cameraZoom(v) -> void: hx_set_camZoom(v)
+	func hx_get_directory() -> String: return str(_stg.data.get("directory", "")) if _stg != null and is_instance_valid(_stg) else ""
 	## base ScriptedClass callbacks reached through super.onX(event)
 	func hx_call_any(name: String, _a: Array):
 		if name.begins_with("on"): return null
 		HxBridge.warn("unsupported call Stage.%s()" % name)
 		return null
+
+class StageGroupShim extends Shim:
+	var _stg: Stage = null
+	func hx_type_name() -> String: return "FlxTypedGroup"
+	func hx_get_members() -> Array:
+		var out: Array = []
+		if _stg == null or not is_instance_valid(_stg): return out
+		for o in _stg.world_objects:
+			if o != null and is_instance_valid(o):
+				out.append(SpriteShim.wrap(o) if o is FunkinSprite else o)
+		return out
+	func hx_get_length() -> int: return hx_get_members().size()
+	func hx_iterator() -> Array: return hx_get_members()
+	func hx_m_add(obj = null):
+		var n := HxShims.node_of(obj)
+		if n and _stg != null and is_instance_valid(_stg):
+			if n.get_parent() == null: _stg.add_child(n)
+			if not _stg.world_objects.has(n): _stg.world_objects.append(n)
+		return obj
+	func hx_m_remove(obj = null, _splice = false):
+		var n := HxShims.node_of(obj)
+		if n and _stg != null and is_instance_valid(_stg):
+			if n.get_parent() == _stg: _stg.remove_child(n)
+			_stg.world_objects.erase(n)
+		return obj
+	func clear() -> void:
+		if _stg == null or not is_instance_valid(_stg): return
+		for o in _stg.world_objects.duplicate():
+			if o != null and is_instance_valid(o) and o.get_parent() == _stg:
+				_stg.remove_child(o)
+		_stg.world_objects.clear()
+	func hx_call_any(_n: String, _a: Array): return null
 
 ## funkin.data.character.CharacterDataParser: fetchCharacter(id) builds a new character (for Stage.addCharacter).
 class CharacterDataParserShim extends Shim:
@@ -2150,6 +2457,8 @@ class CharacterDataParserShim extends Shim:
 			c.free()
 			return null
 		HxApi.track_node(c)
+		# CharacterDataParser.fetchCharacter: CREATE right after building, before Stage.addCharacter places it.
+		c.hx_dispatch_create()
 		return HxApi.char_obj(c)
 	func fetchCharacterData(id = ""): return CharacterData.fetch(str(id))
 	func parseCharacterData(id = ""): return CharacterData.fetch(str(id))

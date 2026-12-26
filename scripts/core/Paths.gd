@@ -427,7 +427,7 @@ var _android_dir := ""
 ## Android/data/<package>/files. Asked from the Java side (Context.getExternalFilesDir(null)), which also makes
 ## the system create the folder; OS.get_system_dir and a hard-coded path are only fallbacks.
 # ---------------------------------------------------------------- on-device breadcrumb log
-## fnf-log.txt (and the previous session as fnf-log.prev.txt) in the game folder (Android: Files app -> FNF Godot).
+## fnf-log.txt (and the previous session as fnf-log.prev.txt) in the game folder (Android: Files app -> G-Slice).
 ## Every line is flushed at once, so after a hard native crash the last lines show where it happened.
 var _crumb_file: FileAccess = null
 var _crumb_t0 := 0
@@ -450,7 +450,7 @@ func crumb(msg: String) -> void:
 		if _crumb_file == null:
 			_crumb_failed = true
 			return
-		_crumb_file.store_line("FNF Godot log, %s, %s, %s" % [Time.get_datetime_string_from_system(), OS.get_model_name(), OS.get_version()])
+		_crumb_file.store_line("G-Slice log, %s, %s, %s" % [Time.get_datetime_string_from_system(), OS.get_model_name(), OS.get_version()])
 		_crumb_file.store_line("renderer=%s gpu=%s" % [RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name()])
 		_crumb_file.store_line("log=%s mods=%s folder via %s" % [log_path, mods_root(), android_dir_source if is_android() else "desktop"])
 		for r in android_dir_report:
@@ -481,7 +481,7 @@ func _notification(what: int) -> void:
 		NOTIFICATION_CRASH: crumb("NOTIFICATION_CRASH")
 		NOTIFICATION_OS_MEMORY_WARNING: crumb("OS MEMORY WARNING")
 
-const ANDROID_PKG := "com.chair.fnfgodot"
+const ANDROID_PKG := "com.chair.gslice"
 ## Every Android folder candidate that was tried and the result (written to fnf-log.txt and shown in the Mods menu).
 var android_dir_report: Array = []
 
@@ -489,7 +489,7 @@ var android_dir_report: Array = []
 func is_android() -> bool:
 	return OS.has_feature("android") or OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--fake-android-paths")
 
-## Android/data/<package>/files (the folder the "FNF Godot" Files-app root shows). v13 asked only the Java side;
+## Android/data/<package>/files (the folder the "G-Slice" Files-app root shows). v13 asked only the Java side;
 ## when that call failed, the script error aborted the whole function before its fallbacks and the game used the
 ## relative path "mods". Now each JNI attempt runs in its own function (an error only aborts that attempt), every
 ## candidate must be absolute and writable, and the chain always ends on an absolute folder.
@@ -606,7 +606,7 @@ func begin_mod_load() -> Dictionary:
 		if f == null:
 			mod_warn("failed to write README.txt: " + error_string(FileAccess.get_open_error()))
 		if f:
-			f.store_string("FNF Godot: put V-Slice mods here, one folder per mod with _polymod_meta.json inside.\n" +
+			f.store_string("G-Slice: put V-Slice mods here, one folder per mod with _polymod_meta.json inside.\n" +
 				"Example: mods/MyMod/_polymod_meta.json, mods/MyMod/data/songs/<song>/..., mods/MyMod/songs/<song>/Inst.ogg\n")
 			f.close()
 	var disabled: Array = Save.cfg.get_value("mods", "disabled", []) if Save and Save.cfg else []
@@ -1010,87 +1010,303 @@ func _scan_res_files(res_dir: String, exts: Array, recursive := false, seen: Dic
 	out.sort()
 	return out
 
+const MENU_BG_ATLAS_EXTS := [".xml", ".json", ".txt", ".atlas"]
+const MENU_BG_SCAN_DIRS := ["menus", "menu", "mainmenu", "main_menu", "bg", "bgs", "background", "backgrounds", "menubackgrounds", "menu_backgrounds"]
+const MENU_BG_SKIP_DIRS := ["characters", "character", "icons", "notes", "note", "stages", "stage", "weeb", "dialogue", "dialogues", "cutscenes"]
+const MENU_BG_SKIP_FREEPLAY_DIRS := ["icons", "albumroll", "capsule", "freeplaycapsule", "freeplayselector"]
+const MENU_BG_BAD_PREFIXES := ["stage", "logo", "alphabet", "cursor", "icon", "note", "strum", "healthbar", "health_bar", "combo", "sick", "good", "bad", "shit", "num", "ready", "set", "go", "fps", "touch", "pad", "button", "arrow", "splash", "holdcover", "digital_numbers", "digitalnumbers"]
+const MENU_BG_BAD_CONTAINS := ["logo", "gradient", "vignette", "spotlight", "alphabet", "spritesheet", "spritemap", "atlas"]
+
+## True for the classic menu background names (menuBG, menuBGBlue, menuBGMagenta, menu_bg_*, menuDesat...).
+static func _is_standard_menu_bg_stem(stem_low: String) -> bool:
+	return stem_low.begins_with("menubg") or stem_low.begins_with("menu_bg") or stem_low.begins_with("menudesat") or stem_low.begins_with("menu_desat")
+
 static func _is_menu_bg_dir_name(dir_name: String) -> bool:
 	var low := dir_name.to_lower()
-	return low.begins_with("menubg") or low.begins_with("menu_bg") or low == "menubackgrounds"
+	return low.begins_with("menubg") or low.begins_with("menu_bg") or low in MENU_BG_SCAN_DIRS
 
-static func _is_menu_bg_path(vpath: String) -> bool:
+## Whether a folder below images/ may hold menu backgrounds (rel_dir is relative to images/, "" = images root).
+static func _menu_bg_dir_allowed(rel_dir: String) -> bool:
+	if rel_dir == "":
+		return true
+	var segs := rel_dir.to_lower().split("/", false)
+	for s in segs:
+		if s in MENU_BG_SKIP_DIRS:
+			return false
+	var first: String = segs[0]
+	if _is_menu_bg_dir_name(first):
+		return true
+	if first == "freeplay":
+		# Only images directly inside images/freeplay/ (freeplayBGweek1-bf etc.); nested folders hold
+		# album art, backing cards, capsules and icons, which are not menu backgrounds.
+		return segs.size() == 1
+	if first == "ui":
+		for s in segs:
+			if s.begins_with("menu"):
+				return true
+		return false
+	return false
+
+static func _menu_bg_name_excluded(stem_low: String) -> bool:
+	if _is_standard_menu_bg_stem(stem_low):
+		return false
+	for p in MENU_BG_BAD_PREFIXES:
+		if stem_low.begins_with(p):
+			return true
+	for c in MENU_BG_BAD_CONTAINS:
+		if stem_low.contains(c):
+			return true
+	return false
+
+## Cheap name/folder filter for a candidate image path (virtual res:// path). Standard menuBG*/menuDesat*
+## files are accepted anywhere below images/; other images only in images/ or menu/background folders.
+static func _menu_bg_candidate(vpath: String) -> bool:
 	var ext := "." + vpath.get_extension().to_lower()
 	if not (ext in MENU_BG_EXTS):
 		return false
 	var idx := vpath.find("/images/")
 	if idx < 0:
 		return false
-	var stem := vpath.get_file().get_basename().to_lower()
-	if stem == "menubg" or stem == "menubgblue" or stem == "menubgmagenta" or stem == "menudesat":
+	var rel := vpath.substr(idx + 8)
+	var stem := rel.get_file().get_basename().to_lower()
+	if _is_standard_menu_bg_stem(stem):
+		for s in rel.get_base_dir().to_lower().split("/", false):
+			if s in MENU_BG_SKIP_DIRS:
+				return false
 		return true
-	if stem.begins_with("menubg") or stem.begins_with("menu_bg"):
-		return true
-	var rel_dir := vpath.substr(idx + 8).get_base_dir()
-	for seg in rel_dir.split("/", false):
-		if _is_menu_bg_dir_name(seg):
+	if not _menu_bg_dir_allowed(rel.get_base_dir()):
+		return false
+	return not _menu_bg_name_excluded(stem)
+
+static func _be16(b: PackedByteArray, o: int) -> int:
+	return (int(b[o]) << 8) | int(b[o + 1])
+
+static func _be32(b: PackedByteArray, o: int) -> int:
+	return (int(b[o]) << 24) | (int(b[o + 1]) << 16) | (int(b[o + 2]) << 8) | int(b[o + 3])
+
+static func _le24(b: PackedByteArray, o: int) -> int:
+	return int(b[o]) | (int(b[o + 1]) << 8) | (int(b[o + 2]) << 16)
+
+## Image size from the file header only (PNG IHDR, ASTC header, WebP VP8/VP8L/VP8X, JPEG SOF).
+## Never decodes pixels, so scanning a big modpack costs no VRAM/RAM. Returns Vector2i(-1, -1) if unknown.
+static func _image_header_size(path: String) -> Vector2i:
+	var unknown := Vector2i(-1, -1)
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return unknown
+	var b := f.get_buffer(32)
+	if b.size() < 16:
+		return unknown
+	# PNG
+	if b[0] == 0x89 and b[1] == 0x50 and b[2] == 0x4E and b[3] == 0x47:
+		if b.size() >= 24 and b[12] == 0x49 and b[13] == 0x48 and b[14] == 0x44 and b[15] == 0x52:
+			return Vector2i(_be32(b, 16), _be32(b, 20))
+		return unknown
+	# ASTC
+	if b[0] == 0x13 and b[1] == 0xAB and b[2] == 0xA1 and b[3] == 0x5C:
+		return Vector2i(_le24(b, 7), _le24(b, 10))
+	# WebP
+	if b.size() >= 30 and b[0] == 0x52 and b[1] == 0x49 and b[2] == 0x46 and b[3] == 0x46 \
+			and b[8] == 0x57 and b[9] == 0x45 and b[10] == 0x42 and b[11] == 0x50:
+		var fourcc := char(b[12]) + char(b[13]) + char(b[14]) + char(b[15])
+		if fourcc == "VP8X":
+			return Vector2i(_le24(b, 24) + 1, _le24(b, 27) + 1)
+		if fourcc == "VP8L":
+			if b[20] != 0x2F:
+				return unknown
+			var bits := int(b[21]) | (int(b[22]) << 8) | (int(b[23]) << 16) | (int(b[24]) << 24)
+			return Vector2i((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+		if fourcc == "VP8 ":
+			return Vector2i((int(b[26]) | (int(b[27]) << 8)) & 0x3FFF, (int(b[28]) | (int(b[29]) << 8)) & 0x3FFF)
+		return unknown
+	# JPEG
+	if b[0] == 0xFF and b[1] == 0xD8:
+		f.seek(2)
+		var guard := 0
+		while guard < 4096 and f.get_position() + 4 <= f.get_length():
+			guard += 1
+			var m := f.get_8()
+			if m != 0xFF:
+				continue
+			var marker := f.get_8()
+			while marker == 0xFF and f.get_position() < f.get_length():
+				marker = f.get_8()
+			if marker == 0xD8 or marker == 0x01 or (marker >= 0xD0 and marker <= 0xD7):
+				continue
+			if marker == 0xDA or marker == 0xD9:
+				return unknown
+			var seg_len := (int(f.get_8()) << 8) | int(f.get_8())
+			if seg_len < 2:
+				return unknown
+			var is_sof := marker >= 0xC0 and marker <= 0xCF and marker != 0xC4 and marker != 0xC8 and marker != 0xCC
+			if is_sof:
+				if seg_len < 7:
+					return unknown
+				f.get_8()
+				var jh := (int(f.get_8()) << 8) | int(f.get_8())
+				var jw := (int(f.get_8()) << 8) | int(f.get_8())
+				return Vector2i(jw, jh)
+			f.seek(f.get_position() + seg_len - 2)
+		return unknown
+	return unknown
+
+## Full-size background check: >= 800x450 and a landscape-ish aspect (0.9 .. 3.0), so strips/gradients drop out.
+static func _menu_bg_size_ok(sz: Vector2i) -> bool:
+	if sz.x < 800 or sz.y < 450:
+		return false
+	var aspect := float(sz.x) / float(sz.y)
+	return aspect >= 0.9 and aspect <= 3.0
+
+func _base_has_atlas(res_path: String) -> bool:
+	var stem_path := res_path.get_basename()
+	for e in MENU_BG_ATLAS_EXTS:
+		if FileAccess.file_exists(stem_path + e) or ResourceLoader.exists(stem_path + e):
 			return true
 	return false
 
-static func _is_menu_music_excluded(stem_low: String) -> bool:
-	return stem_low.ends_with("-intro") or stem_low.begins_with("gameoverend")
+func _mod_has_atlas(mod_id: String, vpath: String) -> bool:
+	var stem_path := vpath.get_basename()
+	for e in MENU_BG_ATLAS_EXTS:
+		if _lookup_mod_file(mod_id, stem_path + e) != "":
+			return true
+	return false
+
+## Collects menu background images of the base game: [{path, stem, rel}]
+func _collect_base_menu_bgs() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var seen := {}
+	for lib in SEARCH_LIBS:
+		var img_dir: String = ROOT + str(lib) + "/images"
+		var stack: Array[String] = [""]
+		while not stack.is_empty():
+			var rel: String = stack.pop_back()
+			var dir := img_dir.path_join(rel) if rel != "" else img_dir
+			var da := DirAccess.open(dir)
+			if da == null:
+				continue
+			for d in da.get_directories():
+				if d.begins_with("."):
+					continue
+				var sub := d if rel == "" else rel + "/" + d
+				var sub_low := sub.to_lower()
+				# descend into allowed folders, and look for standard menuBG* files elsewhere (except skipped folders)
+				var skip := false
+				for s in sub_low.split("/", false):
+					if s in MENU_BG_SKIP_DIRS:
+						skip = true
+				if skip:
+					continue
+				stack.append(sub)
+			for fname in da.get_files():
+				if fname.begins_with("."):
+					continue
+				var clean := fname.trim_suffix(".import").trim_suffix(".remap")
+				var full := dir.path_join(clean)
+				if seen.has(full):
+					continue
+				seen[full] = true
+				if not _menu_bg_candidate(full):
+					continue
+				if not (FileAccess.file_exists(full) or ResourceLoader.exists(full)):
+					continue
+				var stem := clean.get_basename()
+				if not _is_standard_menu_bg_stem(stem.to_lower()):
+					if _base_has_atlas(full):
+						continue
+					if not FileAccess.file_exists(full):
+						continue
+					if not _menu_bg_size_ok(_image_header_size(full)):
+						continue
+				var rel_file := full.substr(img_dir.length() + 1)
+				out.append({"path": full, "stem": stem, "rel": rel_file.get_basename()})
+	return out
+
+func _collect_mod_menu_bgs(mod_id: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var mod_map: Dictionary = _mod_files_by_mod.get(mod_id, {})
+	if mod_map.is_empty():
+		return out
+	var dedup := {}  # lower(dir/stem) -> chosen vpath (prefer the non-.astc file, which Paths loads first)
+	for vpath in mod_map.keys():
+		var vp := str(vpath)
+		if not _menu_bg_candidate(vp):
+			continue
+		var key: String = (vp.get_base_dir() + "/" + vp.get_file().get_basename()).to_lower()
+		var is_astc: bool = vp.get_extension().to_lower() == "astc"
+		if not dedup.has(key):
+			dedup[key] = vp
+		elif dedup[key].get_extension().to_lower() == "astc" and not is_astc:
+			dedup[key] = vp
+		elif is_astc:
+			pass
+		elif dedup[key].get_extension().to_lower() != "png" and vp.get_extension().to_lower() == "png":
+			dedup[key] = vp
+	for vp in dedup.values():
+		var vps := str(vp)
+		var stem := vps.get_file().get_basename()
+		if not _is_standard_menu_bg_stem(stem.to_lower()):
+			if _mod_has_atlas(mod_id, vps):
+				continue
+			var abs_path := str(mod_map.get(vps, ""))
+			if abs_path == "" or not _menu_bg_size_ok(_image_header_size(abs_path)):
+				continue
+		var idx := vps.find("/images/")
+		var rel := vps.substr(idx + 8).get_basename() if idx >= 0 else stem
+		out.append({"path": vps, "stem": stem, "rel": rel})
+	return out
+
+static func _menu_bg_sort(a: Dictionary, b: Dictionary) -> bool:
+	var sa := str(a["stem"]).to_lower()
+	var sb := str(b["stem"]).to_lower()
+	var pa := 0 if sa == "menubg" else (1 if _is_standard_menu_bg_stem(sa) else 2)
+	var pb := 0 if sb == "menubg" else (1 if _is_standard_menu_bg_stem(sb) else 2)
+	if pa != pb:
+		return pa < pb
+	return str(a["rel"]).naturalnocasecmp_to(str(b["rel"])) < 0
+
+## "menus/skyBGPurple" -> "skyBGPurple"; keeps the folder when it disambiguates.
+static func _menu_bg_pretty(rel: String) -> String:
+	return rel.get_file()
 
 func list_menu_backgrounds() -> Array[Dictionary]:
 	ensure_mods_loaded()
 	var result: Array[Dictionary] = [{"id": "default", "label": "Default"}]
-	var base_seen := {}
-	var base_paths: Array[String] = []
-	for lib in SEARCH_LIBS:
-		var img_dir: String = ROOT + str(lib) + "/images"
-		for p in _scan_res_files(img_dir, [".png", ".jpg", ".jpeg", ".webp"], false, base_seen):
-			if _is_menu_bg_path(p):
-				base_paths.append(p)
-		var da := DirAccess.open(img_dir)
-		if da != null:
-			da.list_dir_begin()
-			var d := da.get_next()
-			while d != "":
-				if not d.begins_with(".") and da.current_is_dir() and _is_menu_bg_dir_name(d):
-					for p in _scan_res_files(img_dir.path_join(d), [".png", ".jpg", ".jpeg", ".webp"], true, base_seen):
-						base_paths.append(p)
-				d = da.get_next()
-			da.list_dir_end()
-	base_paths.sort_custom(func(a: String, b: String) -> bool:
-		var sa := a.get_file().get_basename().to_lower()
-		var sb := b.get_file().get_basename().to_lower()
-		if sa == "menubg" and sb != "menubg": return true
-		if sb == "menubg" and sa != "menubg": return false
-		return a.naturalnocasecmp_to(b) < 0)
-	for p in base_paths:
-		var stem := p.get_file().get_basename()
-		result.append({"id": "base:" + p, "label": _truncate_label("Base: " + stem, 46)})
+	var base_list := _collect_base_menu_bgs()
+	base_list.sort_custom(_menu_bg_sort)
+	var base_stem_count := {}
+	for e in base_list:
+		var k := str(e["stem"]).to_lower()
+		base_stem_count[k] = int(base_stem_count.get(k, 0)) + 1
+	for e in base_list:
+		var nm := _menu_bg_pretty(str(e["rel"]))
+		if int(base_stem_count.get(str(e["stem"]).to_lower(), 0)) > 1:
+			nm = str(e["rel"])
+		result.append({"id": "base:" + str(e["path"]), "label": _truncate_label("Base Game — " + nm, 56)})
 	for m in mods:
 		if not bool(m.get("enabled", false)):
 			continue
 		var mod_id := str(m.get("id", ""))
-		var mod_map: Dictionary = _mod_files_by_mod.get(mod_id, {})
-		if mod_map.is_empty():
+		var mod_list := _collect_mod_menu_bgs(mod_id)
+		if mod_list.is_empty():
 			continue
-		var dedup := {}  # lower(dir/stem) -> chosen vpath (prefer non-.astc over .astc)
-		for vpath in mod_map.keys():
-			if not _is_menu_bg_path(vpath):
-				continue
-			var key: String = (vpath.get_base_dir() + "/" + vpath.get_file().get_basename()).to_lower()
-			var is_astc: bool = vpath.get_extension().to_lower() == "astc"
-			if not dedup.has(key) or (dedup[key].get_extension().to_lower() == "astc" and not is_astc):
-				dedup[key] = vpath
-		var mod_paths: Array[String] = []
-		for vpath in dedup.values():
-			mod_paths.append(vpath)
-		mod_paths.sort_custom(func(a: String, b: String) -> bool: return a.naturalnocasecmp_to(b) < 0)
+		mod_list.sort_custom(_menu_bg_sort)
+		var stem_count := {}
+		for e in mod_list:
+			var k := str(e["stem"]).to_lower()
+			stem_count[k] = int(stem_count.get(k, 0)) + 1
 		var mod_title := _mod_display_title(mod_id)
-		for vpath in mod_paths:
-			var stem := vpath.get_file().get_basename()
+		for e in mod_list:
+			var nm := _menu_bg_pretty(str(e["rel"]))
+			if int(stem_count.get(str(e["stem"]).to_lower(), 0)) > 1:
+				nm = str(e["rel"])
 			result.append({
-				"id": "mod:%s:%s" % [mod_id, vpath],
-				"label": _truncate_label("%s (%s)" % [stem, mod_title], 46),
+				"id": "mod:%s:%s" % [mod_id, str(e["path"])],
+				"label": _truncate_label("%s — %s" % [mod_title, nm], 56),
 			})
 	return result
+
+static func _is_menu_music_excluded(stem_low: String) -> bool:
+	return stem_low.ends_with("-intro") or stem_low.begins_with("gameoverend")
 
 func list_menu_music() -> Array[Dictionary]:
 	ensure_mods_loaded()
@@ -1319,6 +1535,14 @@ func load_menu_bg_magenta_texture(choice_id: String) -> Texture2D:
 		if stem_low == "menubg":
 			var mag_res := res_path.get_base_dir().path_join("menuBGMagenta.png")
 			return _load_base_texture(mag_res)
+		# Custom background: use a "<stem>Magenta" sibling if the base game ships one.
+		if not stem_low.ends_with("magenta"):
+			for suffix in ["Magenta", "_magenta", "-magenta"]:
+				for ext in [".png", ".jpg", ".jpeg", ".webp"]:
+					var sib: String = res_path.get_base_dir().path_join(res_path.get_file().get_basename() + suffix + ext)
+					var t := _load_base_texture(sib)
+					if t != null:
+						return t
 		return null
 	elif choice_id.begins_with("mod:"):
 		var rest := choice_id.substr(4)
@@ -1334,6 +1558,16 @@ func load_menu_bg_magenta_texture(choice_id: String) -> Texture2D:
 				var abs_mag := _find_mod_magenta_in_dir(mod_id, vpath.get_base_dir(), stem)
 				if abs_mag != "":
 					return _load_texture_abs(abs_mag)
+			elif not stem_low.ends_with("magenta"):
+				# Custom background: only a matching "<stem>Magenta" sibling counts; otherwise MainMenuState
+				# flashes a magenta-tinted copy of the selected background itself.
+				for suffix in ["Magenta", "_magenta", "-magenta"]:
+					for ext in MENU_BG_EXTS:
+						var sib := _lookup_mod_file(mod_id, vpath.get_base_dir().path_join(stem + suffix + ext))
+						if sib != "":
+							var t := _load_texture_abs(sib)
+							if t != null:
+								return t
 		return null
 	# Default ("default" or fallback): match whichever source owns menuBG
 	var bg_res := image("menuBG")

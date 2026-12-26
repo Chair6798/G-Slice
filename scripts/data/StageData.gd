@@ -42,6 +42,7 @@ static func fetch(stage_id: String) -> Dictionary:
 			"scale": scale, "alpha": float(p.get("alpha", 1.0)), "danceEvery": float(p.get("danceEvery", 0.0)),
 			"scroll": CharacterData._vec(p.get("scroll", [1, 1])), "animations": anims,
 			"startingAnimation": p.get("startingAnimation", null), "animType": str(p.get("animType", "sparrow")),
+			"atlasSettings": p.get("atlasSettings", {}),
 			"angle": float(p.get("angle", 0.0)), "blend": str(p.get("blend", "")), "color": str(p.get("color", "#FFFFFF"))})
 	props.sort_custom(func(a, b): return a["zIndex"] < b["zIndex"])
 	d["props"] = props

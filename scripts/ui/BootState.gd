@@ -55,7 +55,7 @@ func _ready() -> void:
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_ctrl.add_child(panel)
 
-	title_label = MenuBase.make_label("FNF GODOT", 42, Color.WHITE)
+	title_label = MenuBase.make_label("G-Slice", 42, Color.WHITE)
 	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	panel.add_child(title_label)

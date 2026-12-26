@@ -140,6 +140,12 @@ var hx_screen_objects: Array = []    # script sprites on camHUD / camCutscene (s
 var _overlays := {}
 var dialogue: Node = null
 
+## Song loading screen: true from _ready until every loading stage is done and the overlay is gone.
+## While true, _process / input / pause are held so the countdown, music and scripts never start early.
+var _loading_song := true
+var _song_load_screen: CanvasLayer = null
+const SongLoadingScreenScript = preload("res://scripts/play/SongLoadingScreen.gd")
+
 func setup(p: Dictionary) -> void:
 	params = p
 
@@ -148,9 +154,18 @@ func _ready() -> void:
 	GlobalAudio.stop_music()
 	song_id = params.get("song", "tutorial")
 	difficulty = params.get("difficulty", "normal")
+	_loading_song = true
+	_show_song_load_screen()
+	# Let the overlay render before any heavy work (the transition fade, if any, reveals it).
+	if not await _song_load_step("Loading chart...", 0.04):
+		return
 	song = SongRegistry.fetch(song_id)
 	if song == null:
 		push_error("PlayState: song not found " + song_id)
+		_loading_song = false
+		if _song_load_screen and is_instance_valid(_song_load_screen):
+			_song_load_screen.queue_free()
+			_song_load_screen = null
 		return
 	variation = song.variation_for_difficulty(difficulty, params.get("variation", "default"))
 	metadata = song.get_metadata(variation)
@@ -169,15 +184,49 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--end-at="): _debug_end_at = float(a.substr(9)) * 1000.0
 	Paths.crumb("PlayState build: %s/%s %s%s" % [song_id, variation, difficulty, " (retry)" if params.get("hx_retry", false) else ""])
-	_init_world()
+	_update_song_load_title()
+	if not await _song_load_step("Loading chart...", 0.12, _song_load_detail()):
+		return
+	_init_world_base()
+	if not await _song_load_step("Loading stage...", 0.28):
+		return
+	_init_world_characters()
+	if not await _song_load_step("Loading characters...", 0.44):
+		return
+	_init_scripts()
 	Paths.crumb("world built " + _crumb_chars())
+	if not await _song_load_step("Loading scripts...", 0.58):
+		return
+	var _precache_stages := _collect_precache_stage_ids()
+	for _psi in _precache_stages.size():
+		var _psid: String = _precache_stages[_psi]
+		var _ratio := 0.58 + 0.08 * float(_psi + 1) / float(_precache_stages.size())
+		if not await _song_load_step("Preloading stage: %s..." % _psid, _ratio):
+			return
+		Stage.precache(_psid)
 	_init_hud()
+	if not await _song_load_step("Loading HUD...", 0.70):
+		return
+	_init_audio()
+	if not await _song_load_step("Loading audio...", 0.84):
+		return
+	_init_notes()
+	if not await _song_load_step("Loading notes...", 0.94):
+		return
+	if not await _song_load_step("Preparing song...", 1.0):
+		return
+	# Scripts may start cutscenes / dialogues from onCreate / onCountdownStart: uncover the scene first.
+	await _hide_song_load_screen()
+	if not is_inside_tree():
+		return
 	for pn in _pending_hud:
 		if is_instance_valid(pn): hx_add_object(pn)
 	_pending_hud.clear()
-	for c in [bf, dad, gf]:
-		if c: c.hx_created = true
-	_hx("onCreate")
+	_hx_create_except_characters()
+	# Stage.onCreate / initCharacters end with refresh() (sort by zIndex). Objects a script adds to the stage
+	# after this point are appended on top in Flixel until the next refresh (StageHost.hx_m_add).
+	if stage_host != null:
+		stage_host._sorted = true
 	if params.get("hx_retry", false):
 		# a restarted song does not replay its intro cutscene (V-Slice onSongRetry)
 		for c in [bf, dad, gf]:
@@ -188,10 +237,11 @@ func _ready() -> void:
 		HxBridge.dispatch(hx_scripts.slice(0, _hx_module_count), "onStateChangeEnd", {"targetState": HxBridge.globals.get("PlayState", null)})
 	_hx("onSongLoaded", {"song": song_id, "difficulty": difficulty, "variation": variation})
 	GdModLoader.attach_play_scripts(self, song_id)
-	_init_audio()
-	_init_notes()
 	_init_controls()
 	Paths.crumb("hud/audio/notes/controls built")
+	if not await _song_load_step("Preparing song...", 1.0):
+		return
+	_loading_song = false
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	# Events at/below t=0 are applied immediately so the camera starts in the right place.
 	events = []
@@ -469,17 +519,35 @@ func hx_start_conversation(id: String) -> void:
 	var d := DialogueBox.create(id)
 	if d == null:
 		push_warning("PlayState: no conversation " + id)
-		_hx("onDialogueEnd")
+		_hx_conversation_complete()
 		return
 	dialogue = d
+	hx_in_cutscene = true  # PlayState.startConversation(): isInCutscene = true
 	cutscene_layer.add_child(d)
 	d.finished.connect(func():
 		dialogue = null
-		_hx("onDialogueEnd"))
+		_hx_conversation_complete())
+
+## PlayState.onConversationComplete(): scripts may resume the countdown themselves from onDialogueEnd
+## (Week 6 senpai / thorns call Countdown.performCountdown()), but mods that only call startConversation()
+## (HAZIER RIVER headache / nerves) rely on the engine to start the countdown once the dialogue is over.
+func _hx_conversation_complete() -> void:
+	hx_in_cutscene = false
+	_hx("onDialogueEnd")
+	# startingSong && !isInCountdown -> startCountdown()
+	if starting and not song_started and countdown_held and not (dialogue and is_instance_valid(dialogue)):
+		print("[PlayState] dialogue over: starting the countdown")
+		hx_start_countdown()
 
 
 # ================================================================== init
 func _init_world() -> void:
+	_init_world_base()
+	_init_world_characters()
+	_init_scripts()
+
+## World, cutscene layer and stage (song loading stage 1).
+func _init_world_base() -> void:
 	world = Node2D.new()
 	add_child(world)
 	cutscene_layer = CanvasLayer.new()
@@ -498,28 +566,79 @@ func _init_world() -> void:
 	stage_host._stg = stage
 	stage_zoom = stage.data.get("cameraZoom", 1.0)
 	current_camera_zoom = stage_zoom
+
+## Girlfriend / opponent / player characters (song loading stage 2).
+func _init_world_characters() -> void:
 	if metadata.char_girlfriend != "":
 		gf = Character.new()
 		if gf.setup_character(metadata.char_girlfriend, "gf"):
+			gf.hx_dispatch_create()
 			stage.add_character(gf, "gf")
 		else:
 			gf = null
 	if metadata.char_opponent != "":
 		dad = Character.new()
 		if dad.setup_character(metadata.char_opponent, "dad"):
+			dad.hx_dispatch_create()
 			stage.add_character(dad, "dad")
 		else:
 			dad = null
 	bf = Character.new()
 	if bf.setup_character(metadata.char_player, "bf"):
+		bf.hx_dispatch_create()
 		stage.add_character(bf, "bf")
 	else:
 		bf = null
-	_init_scripts()
+
+# ================================================================== song loading screen
+func _show_song_load_screen() -> void:
+	_song_load_screen = SongLoadingScreenScript.new()
+	add_child(_song_load_screen)
+	var diff_name := difficulty.capitalize()
+	_song_load_screen.set_title("%s  —  %s" % [song_id.capitalize(), diff_name])
+	_song_load_screen.set_status("Loading chart...", 0.0)
+
+func _update_song_load_title() -> void:
+	if _song_load_screen == null or not is_instance_valid(_song_load_screen):
+		return
+	var nm := song_id
+	if metadata != null and str(metadata.song_name) != "":
+		nm = str(metadata.song_name)
+	elif song != null:
+		nm = song.get_song_name()
+	_song_load_screen.set_title("%s  —  %s" % [nm, difficulty.capitalize()])
+
+func _song_load_detail() -> String:
+	var parts: Array = []
+	if variation != "" and variation != "default":
+		parts.append("Variation: " + variation.capitalize())
+	if params.get("story", false):
+		parts.append("Story Mode")
+	if params.get("hx_retry", false):
+		parts.append("Restart")
+	return "   ".join(parts)
+
+## Updates the loading screen and yields one frame so it is drawn. Returns false if PlayState left the tree.
+func _song_load_step(status: String, ratio: float, detail := "") -> bool:
+	if not is_inside_tree():
+		return false
+	if _song_load_screen and is_instance_valid(_song_load_screen):
+		_song_load_screen.set_status(status, ratio, detail if detail != "" else _song_load_detail())
+	await get_tree().process_frame
+	return is_inside_tree()
+
+## Fades the overlay out before script callbacks (onCreate ...) so cutscenes / dialogues are never covered.
+## _loading_song stays true until the remaining stages (audio, notes, controls) are built.
+func _hide_song_load_screen() -> void:
+	if _song_load_screen and is_instance_valid(_song_load_screen):
+		await _song_load_screen.fade_out_and_free(0.2)
+	_song_load_screen = null
 
 ## Stage.addCharacter(char, BF/DAD/GF) from scripts (ChangeCharacter events): the new character takes the slot
 ## of the old one (position from the stage data), the old one (destroyed by the script) is freed.
 func replace_character(type: String, ch: Character) -> void:
+	if stage == null or not is_instance_valid(stage):
+		return
 	var old: Character = stage.get_character(type)
 	ch.set_type(type)
 	if ch.get_parent() != null:
@@ -545,6 +664,90 @@ func replace_character(type: String, ch: Character) -> void:
 			HxBridge.dispatch([ch.hx_script], "onCreate", {})
 	ch.dance(true)
 
+
+## Scan chart events and the current song script for stage-switch targets so their assets are
+## precached during SongLoadingScreen instead of stalling mid-song.
+func _collect_precache_stage_ids() -> Array[String]:
+	var valid := {}
+	for sid in HxShims.StageRegistryShim.list_all_stage_ids():
+		valid[str(sid)] = true
+	var found: Array[String] = []
+	var seen := {}
+	if metadata != null and metadata.stage != "":
+		seen[metadata.stage] = true
+	var try_add := func(cand: String):
+		if cand != "" and valid.has(cand) and not seen.has(cand):
+			seen[cand] = true
+			found.append(cand)
+	if chart != null:
+		for ev in chart.events:
+			var kind := str(ev.event_kind).to_lower().replace(" ", "").replace("_", "").replace("-", "")
+			if kind in ["changestage", "setstage", "swapstage", "stagechange", "loadstage"]:
+				var v = ev.value
+				if v is String:
+					try_add.call(v)
+				elif v is Dictionary:
+					for k in ["stageid", "stageId", "stage", "stage_id", "id", "target"]:
+						if v.has(k) and v[k] != null:
+							try_add.call(str(v[k]))
+							break
+	# Also scan the current song script (if any) for literal stage IDs passed to stage-switching calls.
+	var song_key := (song_id + ":" + variation) if (variation != "default" and HxBridge.has_script("song", song_id + ":" + variation)) else song_id
+	var entry = HxBridge.scripts.get("song", {}).get(song_key)
+	if entry is Dictionary:
+		var spath := str(entry.get("path", ""))
+		if spath != "" and Paths.exists(spath):
+			var src := Paths.read_text(spath)
+			var rx := RegEx.new()
+			if rx.compile("(?:fetchEntry|changeStage|setStage|swapStage|loadStage)\\s*\\(\\s*['\"]([^'\"]+)['\"]") == OK:
+				for m in rx.search_all(src):
+					try_add.call(m.get_string(1))
+	return found
+
+## PlayState.instance.resetCameraZoom(): reset camera zoom back to the active stage's default cameraZoom.
+func hx_reset_camera_zoom() -> void:
+	hx_cancel_camera_tweens(false, true)
+	if stage != null and is_instance_valid(stage):
+		stage_zoom = float(stage.data.get("cameraZoom", 1.0))
+	current_camera_zoom = stage_zoom
+
+## PlayState.instance.currentStage = newStage (or null): swap active stage safely (e.g. SC_StageChanger).
+func hx_set_current_stage(val) -> void:
+	if val == null:
+		if stage_host != null and stage_host.inst != null:
+			hx_scripts.erase(stage_host.inst)
+			HxBridge.dispatch([stage_host.inst], "onDestroy", {})
+		if stage != null and is_instance_valid(stage):
+			if stage.get_parent():
+				stage.get_parent().remove_child(stage)
+			stage.queue_free()
+		stage = null
+		stage_host = null
+		return
+	var host = val if val is HxApi.StageHost else (val.host if val is HxInterp.HxInstance and val.host is HxApi.StageHost else null)
+	if host == null or host._stg == null or not is_instance_valid(host._stg):
+		return
+	if stage != null and is_instance_valid(stage) and stage != host._stg:
+		if stage_host != null and stage_host.inst != null:
+			hx_scripts.erase(stage_host.inst)
+			HxBridge.dispatch([stage_host.inst], "onDestroy", {})
+		if stage.get_parent():
+			stage.get_parent().remove_child(stage)
+		stage.queue_free()
+	stage_host = host
+	stage = host._stg
+	if stage.get_parent() == null and world != null and is_instance_valid(world):
+		world.add_child(stage)
+		world.move_child(stage, 0)
+	stage_zoom = float(stage.data.get("cameraZoom", 1.0))
+	Paths.current_library = str(stage.data.get("directory", ""))
+	if host.inst != null:
+		if not hx_scripts.has(host.inst):
+			hx_scripts.append(host.inst)
+		if not host._created:
+			host._created = true
+			HxBridge.dispatch([host.inst], "onCreate", {})
+
 ## Creates the stage/song/character script instances (preload/scripts/**.hxc) and calls onCreate.
 func _init_scripts() -> void:
 	if stage_host == null:
@@ -552,6 +755,7 @@ func _init_scripts() -> void:
 		stage_host._stg = stage
 	var stage_id := str(stage.data.get("id", metadata.stage))
 	var st = HxBridge.create("stage", stage_id, stage_host)
+	stage_host._created = true
 	var song_host := HxApi.SongHost.new()
 	song_host.id = song_id
 	# SongRegistry.fetchEntry: the scripted variation ("id:variation") wins over the song's own script.
@@ -607,6 +811,23 @@ var note_kinds := {}      # kind id -> HxApi.NoteKindHost
 var song_event_scripts := {}  # event kind -> HxInstance of a scripted SongEvent
 var _hx_kinds_at := 0
 var _hx_module_count := 0
+## PlayState onCreate (modules, song, stage, ...). Character scripts already got CREATE when they were
+## built (CharacterDataParser.fetchCharacter, before Stage.addCharacter placed them), so they are skipped
+## here; a character whose CREATE was not dispatched yet still gets it.
+func _hx_create_except_characters() -> void:
+	var chars: Array = (stage.characters.values() + stage.extra_characters) if stage != null and is_instance_valid(stage) else []
+	var skip: Array = []
+	for c in chars:
+		if c != null and is_instance_valid(c) and c.hx_script != null and c.hx_created:
+			skip.append(c.hx_script)
+	for c in chars:
+		if c != null and is_instance_valid(c):
+			c.hx_dispatch_create()
+	var saved: Array = hx_scripts
+	hx_scripts = saved.filter(func(i): return not skip.has(i))
+	_hx("onCreate")
+	hx_scripts = saved
+
 func _hx(callback: String, ev := {}) -> Dictionary:
 	if hx_scripts.is_empty() and note_kinds.is_empty():
 		return ev
@@ -655,22 +876,53 @@ func _exit_tree() -> void:
 		Paths.clear_active_mod_priority()
 
 ## FlxG.camera.flash (game camera: drawn under the HUD)
+var _flash_tween: Tween = null
+var cam_angle := 0.0
+var hud_angle := 0.0
+var cam_offset_x := 0.0
+var cam_offset_y := 0.0
+var hud_offset_x := 0.0
+var hud_offset_y := 0.0
+var cam_bg_color: int = 0xFF000000
+var hx_persistent_update := true
+var hx_persistent_draw := true
+var hx_death_counter := 0
+
 func hx_camera_flash(color: Color, duration: float) -> void:
 	if _flash_rect == null:
 		_flash_rect = ColorRect.new()
 		_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hud_layer.add_child(_flash_rect)
 		hud_layer.move_child(_flash_rect, 0)
+	if _flash_tween and _flash_tween.is_valid(): _flash_tween.kill()
 	var vs := get_viewport_rect().size
 	_flash_rect.position = -vs
 	_flash_rect.size = vs * 3.0
 	_flash_rect.color = color
-	var tw := create_tween()
-	tw.tween_property(_flash_rect, "color:a", 0.0, maxf(0.01, duration))
+	_flash_tween = create_tween()
+	_flash_tween.tween_property(_flash_rect, "color:a", 0.0, maxf(0.01, duration))
+
+func hx_camera_stop_flash() -> void:
+	if _flash_tween and _flash_tween.is_valid(): _flash_tween.kill()
+	_flash_tween = null
+	if _flash_rect and is_instance_valid(_flash_rect):
+		_flash_rect.color.a = 0.0
 
 func hx_camera_shake(intensity: float, duration: float) -> void:
 	_shake_intensity = intensity
 	_shake_time = duration
+
+func hx_camera_stop_shake() -> void:
+	_shake_intensity = 0.0
+	_shake_time = 0.0
+
+func hx_camera_stop_fade(which: String) -> void:
+	var prev = _fade_tweens.get(which, null)
+	if prev is Tween and prev.is_valid(): prev.kill()
+	_fade_tweens.erase(which)
+	var r = _overlays.get(which, null)
+	if r is ColorRect and is_instance_valid(r):
+		r.color.a = 0.0
 
 var _fade_tweens: Dictionary = {}
 ## FlxCamera.fade(color, duration, fadeIn, onComplete): fadeIn = from the colour to clear, else to the colour.
@@ -914,6 +1166,8 @@ func _init_controls() -> void:
 
 # ================================================================== main loop
 func _process(delta: float) -> void:
+	if _loading_song:
+		return
 	_crumb_age += delta
 	if _crumb_age < 20.0:
 		_crumb_hb += delta
@@ -925,10 +1179,12 @@ func _process(delta: float) -> void:
 		_update_camera(delta)
 		if bf:
 			bf.update_character(0.0, conductor.step_length_ms)
-		HxShims.TouchUtilShim.end_frame(); HxShims.FlxKeysShim.end_frame()
+		_queue_script_input_end_frame()
 		return
 	if paused or song == null:
-		HxShims.TouchUtilShim.end_frame(); HxShims.FlxKeysShim.end_frame()
+		if paused and hx_substate != null and song != null:
+			hx_substate.tick(delta)
+		_queue_script_input_end_frame()
 		return
 	if HxApi.flxg != null:
 		HxApi.flxg.signals.preUpdate.dispatch()
@@ -946,7 +1202,7 @@ func _process(delta: float) -> void:
 		_update_hud()
 		if HxApi.flxg != null:
 			HxApi.flxg.signals.postUpdate.dispatch()
-		HxShims.TouchUtilShim.end_frame(); HxShims.FlxKeysShim.end_frame()
+		_queue_script_input_end_frame()
 		return
 	_update_song_time(delta)
 	# song_time = mixed audio position; subtract output latency + user audio offset so notes match
@@ -1040,7 +1296,7 @@ func _process(delta: float) -> void:
 		_on_song_finished()
 	if HxApi.flxg != null:
 		HxApi.flxg.signals.postUpdate.dispatch()
-	HxShims.TouchUtilShim.end_frame(); HxShims.FlxKeysShim.end_frame()
+	_queue_script_input_end_frame()
 
 ## Song clock: advances with the frame delta (smooth, monotonic) and is steered toward the audio
 ## position; snaps only when it drifts more than SYNC_SNAP_MS (seek, hitch, underrun).
@@ -1153,9 +1409,10 @@ func _on_beat(beat: int) -> void:
 	if bf: bf.on_beat(beat)
 	if dad: dad.on_beat(beat)
 	if gf: gf.on_beat(beat)
-	for ec in stage.extra_characters:
+	for ec in (stage.extra_characters if stage != null and is_instance_valid(stage) else []):
 		if is_instance_valid(ec): ec.on_beat(beat)
-	stage.on_beat(beat)
+	if stage != null and is_instance_valid(stage):
+		stage.on_beat(beat)
 	_hx("onBeatHit", {"beat": beat, "step": beat * 4})
 	var _cond_cls = HxBridge.globals.get("Conductor", null)
 	if _cond_cls != null and _cond_cls._beat_hit != null: _cond_cls._beat_hit.dispatch([])
@@ -1231,7 +1488,7 @@ func _handle_event(e: SongEventData) -> void:
 			if ch:
 				# PlayAnimationSongEvent: target.playAnimation(anim, force, force)
 				ch.play_script_animation(anim, force, force)
-			elif stage.props.has(target):
+			elif stage != null and is_instance_valid(stage) and stage.props.has(target):
 				stage.props[target].play(anim, force)
 		"SetCameraBop":
 			var rate = e.get_int("rate", DEFAULT_ZOOM_RATE)
@@ -1359,16 +1616,31 @@ func _update_camera(delta: float) -> void:
 		cam_pos = cam_pos.lerp(cam_follow, lerp_amt)
 	var z := current_camera_zoom * camera_bop_multiplier
 	var scroll := cam_pos - vs / 2.0
-	stage.apply_scroll(scroll)
+	if stage != null and is_instance_valid(stage):
+		stage.apply_scroll(scroll)
 	world.scale = Vector2(z, z)
-	world.position = vs / 2.0 * (1.0 - z) - z * scroll
+	var w_rad := deg_to_rad(cam_angle)
+	world.rotation = w_rad
+	var w_base := vs / 2.0 * (1.0 - z) - z * scroll
+	if absf(cam_angle) > 0.0001:
+		world.position = vs / 2.0 + (w_base - vs / 2.0).rotated(w_rad)
+	else:
+		world.position = w_base
+	world.position += Vector2(cam_offset_x, cam_offset_y)
 	if _shake_time > 0.0:
 		_shake_time -= delta
 		world.position += Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake_intensity * vs
-	# HUD zoom around the screen center (camHUD.zoom)
+	# HUD zoom & rotation around the screen center (camHUD.zoom / camHUD.angle)
 	if hud_layer:
+		var h_rad := deg_to_rad(hud_angle)
+		hud_layer.rotation = h_rad
 		hud_layer.scale = Vector2(hud_zoom, hud_zoom)
-		hud_layer.offset = vs / 2.0 * (1.0 - hud_zoom)
+		var h_base := vs / 2.0 * (1.0 - hud_zoom)
+		if absf(hud_angle) > 0.0001:
+			hud_layer.offset = vs / 2.0 + (h_base - vs / 2.0).rotated(h_rad)
+		else:
+			hud_layer.offset = h_base
+		hud_layer.offset += Vector2(hud_offset_x, hud_offset_y)
 
 # ================================================================== HUD
 func _update_hud() -> void:
@@ -1382,10 +1654,12 @@ func _update_hud() -> void:
 	var divider := inner_x + inner_w * (1.0 - health / HEALTH_MAX)
 	var cy := health_bar_bg.position.y + bar_size.y / 2.0
 	var icon_y := maxf(68.0, cy)
-	icon_p1.position = Vector2(divider + 60.0, icon_y)
-	icon_p2.position = Vector2(divider - 60.0, icon_y)
-	icon_p1.update_health(health / HEALTH_MAX)
-	icon_p2.update_health(1.0 - health / HEALTH_MAX)
+	if icon_p1.auto_update:
+		icon_p1.position = Vector2(divider + 60.0, icon_y)
+		icon_p1.update_health(health / HEALTH_MAX)
+	if icon_p2.auto_update:
+		icon_p2.position = Vector2(divider - 60.0, icon_y)
+		icon_p2.update_health(1.0 - health / HEALTH_MAX)
 
 var hb_colors: Array = [COLOR_HEALTH_BAR_RED, COLOR_HEALTH_BAR_GREEN]   # healthBar.createFilledBar(left, right)
 var hb_fill_scale := Vector2.ONE
@@ -1404,12 +1678,20 @@ func _update_score_text() -> void:
 
 # ================================================================== notes
 ## NoteScriptEvent.note as seen by scripts (NoteSprite: kind, direction, noteData.getDirection()...).
+## noteData.getMustHitNote(strumline.keyCount) / getDirection(strumline.keyCount) may be called WITH the key count
+## (Sky Reborn AnimationSuffixEventHandler): accept that optional argument, otherwise the call fails and returns null.
 func _note_event(n: SongNoteData, must_hit: bool) -> Dictionary:
 	var dir := n.get_direction()
 	var get_param := func(param_name = ""): return n.get_param(str(param_name))
 	var nd := {"time": n.time, "data": n.data, "length": n.length, "kind": n.kind, "params": n.params,
-		"getDirection": func(): return dir, "getMustHitNote": func(): return must_hit, "getParam": get_param}
-	return {"kind": n.kind, "direction": dir, "time": n.time, "mustHitNote": must_hit, "noteData": nd, "strumTime": n.time, "params": n.params, "getParam": get_param, "__raw": n}
+		"getDirection": func(_key_count = null): return dir, "getMustHitNote": func(_key_count = null): return must_hit, "getParam": get_param}
+	# NoteSprite fields read by mod scripts (Vs. Vamp MiddleNote.onNoteHit checks note.scoreable before
+	# applyScore() and then cancels the event; hold covers use isHoldNote / holdNoteSprite.noteDirection).
+	var hold_sprite = {"noteDirection": dir, "direction": dir, "__raw": n} if n.length > 0.0 else null
+	return {"kind": n.kind, "direction": dir, "time": n.time, "mustHitNote": must_hit, "mustPress": must_hit, "noteData": nd, "strumTime": n.time, "params": n.params, "getParam": get_param, "__raw": n,
+		"scoreable": note_scoreable(n), "isHoldNote": n.length > 0.0, "holdNoteSprite": hold_sprite,
+		"sustainLength": n.length, "lowPriority": false, "alive": not n.has_missed, "visible": not n.has_been_hit,
+		"hasBeenHit": n.has_been_hit, "hitNote": n.has_been_hit, "hasMissed": n.has_missed, "missedNote": n.has_missed, "noteDirection": dir}
 
 ## A character script that overrides onNoteHit without calling super.onNoteHit() replaces the sing animation.
 static var _singlog := OS.get_cmdline_user_args().has("--singlog")
@@ -1433,8 +1715,13 @@ func _process_opponent_notes(pos: float) -> void:
 			n.hold_active = true
 		var dad_seq := dad._script_play_seq if dad else 0
 		var oev := _hx("onNoteHit", {"note": _note_event(n, false), "isComboBreak": false, "__no_anim": _no_anim(n)})
-		if dad and not _no_anim(n) and not oev.get("eventCanceled", false) and oev.get("shouldPropagate", true) != false and not oev.get("__sang_dad", false) and dad._script_play_seq == dad_seq and _char_sings(dad, oev):
-			dad.play_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
+		if dad and not _no_anim(n) and not oev.get("eventCanceled", false) and oev.get("shouldPropagate", true) != false and not oev.get("__sang_dad", false) and _char_sings(dad, oev):
+			if dad._script_play_seq == dad_seq:
+				dad.play_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
+			elif not dad.can_play_other_anims:
+				# A module (AnimationSuffixEventHandler) already played the pose via animation.play and locked
+				# canPlayOtherAnims; V-Slice still runs the character's playAnimation override afterwards.
+				dad.hx_notify_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
 		for v in opponent_voices:
 			v.volume_db = 0.0
 	# Sustains of the opponent keep the character singing
@@ -1581,8 +1868,11 @@ func _good_note_hit(n: SongNoteData, diff: float) -> void:
 	if n.length > 0:
 		n.hold_remaining = n.length
 		player_strumline.play_cover(dir)
-	if bf and not _no_anim(n) and pev.get("shouldPropagate", true) != false and not pev.get("__sang_bf", false) and bf._script_play_seq == bf_seq and _char_sings(bf, pev):
-		bf.play_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
+	if bf and not _no_anim(n) and pev.get("shouldPropagate", true) != false and not pev.get("__sang_bf", false) and _char_sings(bf, pev):
+		if bf._script_play_seq == bf_seq:
+			bf.play_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
+		elif not bf.can_play_other_anims:
+			bf.hx_notify_sing_animation(dir, false, "alt" if n.kind == "alt" else "")
 	_set_player_vocals(true)
 	if scoreable:
 		song_score += int(HxApi.num(pev.get("score", 0)))
@@ -1723,8 +2013,39 @@ func _display_combo(value: int) -> void:
 		popup_root.add_child(num)
 		loop += 1
 
+
+## Script objects (HxGroupNode / HxSpriteNode) run their update() in their own _process, which for
+## children happens after PlayState._process. Clearing TouchUtil / FlxG.keys "just pressed" here
+## immediately would hide this frame's tap / key from them, so the clear is deferred to idle time,
+## after every node has processed this frame.
+var _script_input_clear_queued := false
+func _queue_script_input_end_frame() -> void:
+	if _script_input_clear_queued:
+		return
+	_script_input_clear_queued = true
+	_clear_script_input_frame.call_deferred()
+
+func _clear_script_input_frame() -> void:
+	_script_input_clear_queued = false
+	HxShims.TouchUtilShim.end_frame()
+	HxShims.FlxKeysShim.end_frame()
+
+## During a script cutscene / custom dialogue (countdown held, isInCutscene) Enter advances the
+## dialogue and Esc / Backspace skip it (WhittyDialogueSystem polls controls.CUTSCENE_ADVANCE /
+## BACK_P). Enter and Esc are also bound to "pause", so pausing on them would swallow the press
+## (the cutscene stops processing while paused). P and the touch pause button still pause.
+func _cutscene_claims_pause_key(event: InputEvent) -> bool:
+	if not (countdown_held or hx_in_cutscene):
+		return false
+	if not (event is InputEventKey):
+		return false
+	var k: int = event.keycode if event.keycode != 0 else event.physical_keycode
+	return k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_ESCAPE or k == KEY_BACKSPACE
+
 # ================================================================== input
 func _unhandled_input(event: InputEvent) -> void:
+	if _loading_song:
+		return
 	if game_over:
 		_game_over_input(event)
 		return
@@ -1742,10 +2063,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 		if event.pressed and event.is_action("pause"):
+			if _cutscene_claims_pause_key(event):
+				return
 			_pause()
 			return
 		if event.pressed and event.is_action("reset") and not song_ended:
 			health = 0.0
+	elif event is InputEventAction and event.pressed and event.is_action("pause"):
+		# Simulated input (--keys=t:pause) arrives as an InputEventAction.
+		_pause()
+		return
 	elif event is InputEventJoypadButton:
 		for i in 4:
 			if event.is_action(NOTE_ACTIONS[i]):
@@ -1758,7 +2085,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pause()
 
 func _input(event: InputEvent) -> void:
-	if DebugConsole.is_open:
+	if _loading_song or DebugConsole.is_open:
 		return
 	if event is InputEventScreenTouch:
 		if DebugConsole.is_corner_hit(event.position):
@@ -1789,6 +2116,8 @@ func _input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		# Android back button
+		if _loading_song:
+			return
 		if game_over:
 			_exit_to_menu()
 		elif paused and pause_menu:
@@ -1796,14 +2125,89 @@ func _notification(what: int) -> void:
 		else:
 			_pause()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
-		if not paused and not game_over and song != null:
+		if not _loading_song and not paused and not game_over and song != null:
 			_pause()
+
+# ================================================================== scripted substates (mod pause menus)
+var hx_substate = null            # HxShims.SubStateHost of the open scripted substate
+var hx_substate_inst = null       # its script instance (PlayState.instance.subState)
+var _hx_pause_substate_requested := false
+var _pause_offer: ModMenuOffer = null
+
+func hx_open_substate(sub) -> void:
+	var inst = sub if sub is HxInterp.HxInstance else null
+	var host = inst.host if inst != null else (sub if sub is HxShims.SubStateHost else null)
+	if host == null or not (host is HxShims.SubStateHost):
+		return
+	_hx_pause_substate_requested = true
+	if not Save.mod_pause_menu:
+		return  # Options: "Mod Pause Menu" off -> the standard pause menu is used instead
+	if hx_substate != null:
+		hx_close_substate(null)
+	hx_substate = host
+	hx_substate_inst = inst if inst != null else host
+	host.owner_ps = self
+	if not paused:
+		paused = true
+	# Freeze gameplay like the vanilla pause, then let the substate build its own tweens/timers/sounds.
+	inst_pause_audio()
+	if hitbox:
+		hitbox.release_all()
+		hitbox.visible = false
+	if pause_button:
+		pause_button.visible = false
+	_set_tweens_paused(true)
+	host.open()
+
+func inst_pause_audio() -> void:
+	if inst: inst.stream_paused = true
+	for v in player_voices + opponent_voices:
+		v.stream_paused = true
+
+func hx_close_substate(_which = null) -> void:
+	if hx_substate == null:
+		return
+	var host = hx_substate
+	hx_substate = null
+	hx_substate_inst = null
+	host.destroy()
+	_resume_after_substate()
+
+func _resume_after_substate() -> void:
+	paused = false
+	if pause_button:
+		pause_button.visible = true
+		pause_button.play("idle")
+	if hitbox:
+		hitbox.visible = true
+	_set_tweens_paused(false)
+	if song_started and inst:
+		inst.stream_paused = false
+		for v in player_voices + opponent_voices:
+			v.stream_paused = false
+			v.seek(inst.get_playback_position())
+		song_time = inst.get_playback_position() * 1000.0
 
 # ================================================================== pause
 func _pause() -> void:
-	if paused or song_ended or song == null or not hx_may_pause:
+	if _loading_song or paused or song_ended or song == null or not hx_may_pause:
+		return
+	if hx_substate != null:
 		return
 	paused = true
+	_hx_pause_substate_requested = false
+	var ev := {"eventCanceled": false, "shouldPropagate": true, "cancelable": true}
+	if not hx_scripts.is_empty():
+		_hx("onPause", ev)
+	var canceled := bool(ev.get("eventCanceled", false))
+	if hx_substate != null:
+		# A mod script opened its own pause substate (MCMPauseSubState).
+		Paths.crumb("pause (mod substate)")
+		return
+	if canceled and not _hx_pause_substate_requested:
+		# Cancelled without a replacement menu (e.g. pause blocked during a cutscene).
+		paused = false
+		return
 	Paths.crumb("pause")
 	inst.stream_paused = true
 	for v in player_voices + opponent_voices:
@@ -1821,8 +2225,35 @@ func _pause() -> void:
 	pause_menu.resume_requested.connect(_resume)
 	pause_menu.restart_requested.connect(_restart)
 	pause_menu.exit_requested.connect(_exit_to_menu)
+	if ModMenus.offer_pause_menu():
+		_pause_offer = ModMenuOffer.new()
+		_pause_offer.setup("A mod includes a custom Pause menu. Use it?", "Use Mod Pause")
+		_pause_offer.accepted.connect(_on_pause_offer_accepted)
+		_pause_offer.dismissed.connect(_on_pause_offer_dismissed)
+		pause_layer.add_child(_pause_offer)
+
+func _on_pause_offer_accepted() -> void:
+	ModMenus.accept_pause_menu()
+	if _pause_offer:
+		_pause_offer.queue_free()
+		_pause_offer = null
+	if pause_menu:
+		pause_menu.queue_free()
+		pause_menu = null
+	# Re-run the pause scripts with the mod pause menu enabled.
+	paused = false
+	_pause()
+
+func _on_pause_offer_dismissed() -> void:
+	ModMenus.dismiss_pause_menu()
+	if _pause_offer:
+		_pause_offer.queue_free()
+		_pause_offer = null
 
 func _resume() -> void:
+	if _pause_offer:
+		_pause_offer.queue_free()
+		_pause_offer = null
 	if pause_menu:
 		pause_menu.queue_free()
 		pause_menu = null

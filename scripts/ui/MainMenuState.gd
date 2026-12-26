@@ -9,6 +9,52 @@ var magenta: FunkinSprite
 var world: Node2D
 var cam_y := 0.0
 static var last_selected := 0
+var hx_added: Array = []          # nodes added by mod scripts (FlxG.state.add)
+var _hx_state_shim = null
+var _offer: ModMenuOffer = null
+
+func get_hx_state_shim():
+	if _hx_state_shim == null:
+		_hx_state_shim = HxShims.MainMenuStateShim.new()
+	_hx_state_shim.node = self
+	return _hx_state_shim
+
+## Mod custom Main Menu (Options: "Mod Main Menu"). Only when enabled do mod modules get
+## onStateChangeEnd for this state, so mods like MCM Reboot can restyle bg / magenta and add items.
+func _dispatch_mod_menu_hooks() -> void:
+	if not Save.mod_main_menu:
+		return
+	var mods := HxBridge.get_all_modules()
+	if mods.is_empty():
+		return
+	HxBridge.dispatch(mods, "onStateChangeEnd", {"targetState": get_hx_state_shim()})
+	_sync_script_positions()
+
+## Scripts move menu sprites through world_pos (FlxSprite.x/y); menus draw Node2D.position.
+func _sync_script_positions() -> void:
+	for n in [bg, magenta] + hx_added:
+		if n != null and is_instance_valid(n) and n is FunkinSprite and n.has_meta("hx_shim"):
+			n.position = n.world_pos
+
+func _show_offer_if_needed() -> void:
+	if _offer != null or not ModMenus.offer_main_menu():
+		return
+	_offer = ModMenuOffer.new()
+	_offer.setup("A mod includes a custom Main Menu. Use it?", "Use Mod Menu")
+	_offer.accepted.connect(_on_offer_accepted)
+	_offer.dismissed.connect(_on_offer_dismissed)
+	add_child(_offer)
+
+func _on_offer_accepted() -> void:
+	ModMenus.accept_main_menu()
+	Transition.reload_current()
+
+func _on_offer_dismissed() -> void:
+	ModMenus.dismiss_main_menu()
+	if _offer:
+		_offer.queue_free()
+		_offer = null
+
 
 func _ready() -> void:
 	DebugConsole.mark_menu_entered()
@@ -54,6 +100,9 @@ func _ready() -> void:
 		sprites.append(s)
 	add_back_button()
 	_select(cur, false)
+	# Deferred: Transition.current is set only after this state is added, and scripts check FlxG.state.
+	_dispatch_mod_menu_hooks.call_deferred()
+	_show_offer_if_needed()
 
 func _select(i: int, sound := true) -> void:
 	cur = wrapi(i, 0, items.size())

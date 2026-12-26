@@ -170,7 +170,9 @@ static func defines() -> Dictionary:
 	var fake := Paths.fake_android()
 	var mobile := OS.has_feature("mobile") or fake
 	return {"mobile": mobile, "desktop": not mobile, "android": OS.has_feature("android") or fake,
-		"web": OS.has_feature("web"), "html5": OS.has_feature("web"), "FEATURE_HAPTICS": true}
+		"web": OS.has_feature("web"), "html5": OS.has_feature("web"), "FEATURE_HAPTICS": true,
+		# V-Slice project.hxp: FEATURE_TOUCH_CONTROLS.apply(this, isMobile())
+		"FEATURE_TOUCH_CONTROLS": mobile}
 
 static func _parse_file(path: String):
 	var src := Paths.read_text(path)
@@ -232,7 +234,7 @@ static func category_for(base: String) -> String:
 	match base:
 		"Stage": return "stage"
 		"Song": return "song"
-		"Module": return "module"
+		"Module", "ScriptedModule": return "module"
 		"NoteKind", "ScriptedNoteKind": return "notekind"
 		"SongEvent", "ScriptedSongEvent": return "event"
 	if base.ends_with("Character"):

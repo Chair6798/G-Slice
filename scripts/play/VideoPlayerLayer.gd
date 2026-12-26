@@ -23,18 +23,30 @@ static func resolve(p: String) -> String:
 	var s := p
 	if s.begins_with("res://") or s.begins_with("/"):
 		return Paths.real_path(s) if Paths.exists(s) else ""
-	s = s.trim_suffix(".mp4")
+	var exts: Array = [".mp4", ".mkv", ".webm", ".ogv"]
+	var explicit_ext := ""
+	for ext in exts:
+		if s.to_lower().ends_with(ext):
+			explicit_ext = ext
+			s = s.substr(0, s.length() - ext.length())
+			break
+	var try_exts: Array = [explicit_ext] if explicit_ext != "" else []
+	for ext in exts:
+		if not try_exts.has(ext):
+			try_exts.append(ext)
 	var key := s.get_file()
-	var cands: Array = [
-		Paths.ROOT + "videos/" + s + ".mp4",
-		Paths.ROOT + "videos/videos/" + key + ".mp4",
-		Paths.ROOT + "preload/videos/" + key + ".mp4",
-		Paths.ROOT + "shared/videos/" + key + ".mp4",
-		Paths.ROOT + s + ".mp4",
+	var bases: Array = [
+		Paths.ROOT + "videos/" + s,
+		Paths.ROOT + "videos/videos/" + key,
+		Paths.ROOT + "preload/videos/" + key,
+		Paths.ROOT + "shared/videos/" + key,
+		Paths.ROOT + s,
 	]
-	for c in cands:
-		if Paths.exists(c):
-			return Paths.real_path(c)
+	for ext in try_exts:
+		for b in bases:
+			var c: String = b + ext
+			if Paths.exists(c):
+				return Paths.real_path(c)
 	return ""
 
 ## libVLC reads real files only: a video packed in the game (res://) is copied once to user://video_cache.

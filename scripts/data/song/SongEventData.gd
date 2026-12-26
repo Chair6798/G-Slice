@@ -54,6 +54,7 @@ func get_bool(key: String, default_value = null):
 
 # --- HScript view (SongEventScriptEvent.eventData)
 func hx_get_eventKind() -> String: return event_kind
+func hx_get_name() -> String: return event_kind
 func hx_get_time() -> float: return time
 func hx_get_value(): return value
 func hx_type_name() -> String: return "SongEventData"

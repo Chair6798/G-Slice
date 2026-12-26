@@ -336,6 +336,28 @@ func _get_blurred_sprite(sp_name: String, sp: Array, blur: Vector3) -> Array:
 	var h := sh + pad_y * 2
 	var padded := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	padded.blit_rect(sub, Rect2i(0, 0, sw, sh), Vector2i(pad_x, pad_y))
+	var maxr := maxi(rx, ry)
+	var out_img: Image
+	# Large Animate blur radii (Pico haymaker game-over atlas: blur up to 255 on ~600px sprites, a different
+	# radius almost every frame) made this GDScript pixel loop take ~19 s while loading Pico mixes.
+	# For wide blurs, blur a downscaled premultiplied copy (native resize) and scale the result back up:
+	# the blur already removes fine detail, so the result is visually the same (mean error < 1/255).
+	var k := 1
+	if maxr >= 2 and w * h >= 16384:
+		k = clampi(int(roundf(float(maxr) / 3.0)), 2, 8)
+	if k > 1:
+		out_img = _box_blur_downscaled(padded, rx, ry, passes, k)
+	else:
+		out_img = _box_blur_exact(padded, rx, ry, passes)
+	var out_tex := ImageTexture.create_from_image(out_img)
+	var res := [out_tex, Rect2(Vector2.ZERO, Vector2(w, h)), Transform2D(0.0, Vector2(-pad_x, -pad_y))]
+	_blur_cache[key] = res
+	return res
+
+## Exact premultiplied separable box blur of `padded` (in place result as a new RGBA8 image).
+func _box_blur_exact(padded: Image, rx: int, ry: int, passes: int) -> Image:
+	var w := padded.get_width()
+	var h := padded.get_height()
 	var bytes := padded.get_data()
 	var n := w * h
 	# Premultiply RGBA into float arrays for halo-free alpha blur.
@@ -402,11 +424,45 @@ func _get_blurred_sprite(sp_name: String, sp: Array, blur: Vector3) -> Array:
 			bytes[bi + 3] = clampi(int(roundf(av)), 0, 255)
 		else:
 			bytes[bi] = 0; bytes[bi + 1] = 0; bytes[bi + 2] = 0; bytes[bi + 3] = 0
-	var out_img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
-	var out_tex := ImageTexture.create_from_image(out_img)
-	var res := [out_tex, Rect2(Vector2.ZERO, Vector2(w, h)), Transform2D(0.0, Vector2(-pad_x, -pad_y))]
-	_blur_cache[key] = res
-	return res
+	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
+
+## Approximate wide blur: premultiply, downscale by `k`, run the exact box blur with radii / k,
+## unpremultiply at low resolution and scale back to the original padded size.
+func _box_blur_downscaled(padded: Image, rx: int, ry: int, passes: int, k: int) -> Image:
+	var w := padded.get_width()
+	var h := padded.get_height()
+	var pm := padded.duplicate() as Image
+	pm.premultiply_alpha()
+	var sw := maxi(1, int(roundf(float(w) / float(k))))
+	var sh := maxi(1, int(roundf(float(h) / float(k))))
+	pm.resize(sw, sh, Image.INTERPOLATE_BILINEAR)
+	var srx := int(roundf(float(rx) * float(sw) / float(w))) if rx > 0 else 0
+	var sry := int(roundf(float(ry) * float(sh) / float(h))) if ry > 0 else 0
+	if rx > 0 and srx < 1:
+		srx = 1
+	if ry > 0 and sry < 1:
+		sry = 1
+	# The small image is premultiplied; turn it back to straight alpha so the exact blur (which
+	# premultiplies its input) sees the right colours. Done at low resolution, so it is cheap.
+	_unpremultiply(pm)
+	var blurred := _box_blur_exact(pm, srx, sry, passes)
+	blurred.resize(w, h, Image.INTERPOLATE_BILINEAR)
+	return blurred
+
+## Straight alpha -> nothing; premultiplied RGBA8 -> straight RGBA8 (transparent pixels become black).
+func _unpremultiply(img: Image) -> void:
+	var bytes := img.get_data()
+	var n := img.get_width() * img.get_height()
+	for i in n:
+		var bi := i * 4
+		var av := int(bytes[bi + 3])
+		if av > 0:
+			bytes[bi] = mini(255, int(roundf(float(bytes[bi]) * 255.0 / float(av))))
+			bytes[bi + 1] = mini(255, int(roundf(float(bytes[bi + 1]) * 255.0 / float(av))))
+			bytes[bi + 2] = mini(255, int(roundf(float(bytes[bi + 2]) * 255.0 / float(av))))
+		else:
+			bytes[bi] = 0; bytes[bi + 1] = 0; bytes[bi + 2] = 0
+	img.set_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, bytes)
 
 func _render_layer(layer: Dictionary, frame: int, xform: Transform2D, color: Color, out: Array, depth: int, blur := Vector3.ZERO) -> void:
 	for fr in layer.get("FR", []):
@@ -637,10 +693,15 @@ func build_frames(prefix: String, indices: Array = [], prefer_symbol := false, k
 		var cmds: Array = []
 		render_timeline(layers, start + int(i), shift, Color.WHITE, cmds)
 		var b := cmds_bounds(cmds)
+		# Remember the unshifted bounds of main-timeline frames so main_bounds() does not
+		# render the whole timeline a second time (picoHaymaker: ~0.8 s).
+		if not from_symbol and shift == Transform2D.IDENTITY:
+			_main_frame_bounds[start + int(i)] = b if not cmds.is_empty() else null
 		frame_list.append({"cmds": cmds, "size": b.size, "bounds": b, "atlas": true, "symbol_aligned": from_symbol, "has_clip": cmds_has_clip(cmds)})
 	return frame_list
 
 var _main_bounds = null
+var _main_frame_bounds := {}   # main-timeline frame index -> Rect2 bounds, or null if the frame is empty
 var _symbol_bounds := {}
 
 ## Union of all frames of the main timeline = flixel-animate's `timeline._bounds` for frame-label animations.
@@ -650,11 +711,20 @@ func main_bounds() -> Rect2:
 		var u := Rect2()
 		var first := true
 		for i in timeline_length(main_layers):
-			var cm: Array = []
-			render_timeline(main_layers, i, Transform2D.IDENTITY, Color.WHITE, cm)
-			if cm.is_empty():
-				continue
-			var b := cmds_bounds(cm)
+			var b: Rect2
+			if _main_frame_bounds.has(i):
+				var cached = _main_frame_bounds[i]
+				if cached == null:
+					continue
+				b = cached
+			else:
+				var cm: Array = []
+				render_timeline(main_layers, i, Transform2D.IDENTITY, Color.WHITE, cm)
+				if cm.is_empty():
+					_main_frame_bounds[i] = null
+					continue
+				b = cmds_bounds(cm)
+				_main_frame_bounds[i] = b
 			u = b if first else u.merge(b)
 			first = false
 		_main_bounds = u

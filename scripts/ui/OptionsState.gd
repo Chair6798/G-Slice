@@ -595,6 +595,22 @@ func _build_core_prefs() -> void:
 			"selectable": true,
 		},
 		{
+			"id": "mod_main_menu",
+			"name": "Mod Main Menu",
+			"desc": "Use the custom Main Menu provided by an enabled mod instead of the standard one.",
+			"type": "checkbox",
+			"is_mod": false,
+			"selectable": true,
+		},
+		{
+			"id": "mod_pause_menu",
+			"name": "Mod Pause Menu",
+			"desc": "Use the custom Pause menu provided by an enabled mod instead of the standard one.",
+			"type": "checkbox",
+			"is_mod": false,
+			"selectable": true,
+		},
+		{
 			"id": "menu_bg",
 			"name": "Menu Background",
 			"desc": "Choose the Main Menu background from base assets or enabled mods.",
@@ -1444,6 +1460,11 @@ func _change_pref(index: int, dir: int) -> void:
 				idx = 0
 			Save.title_character = str(_title_char_choices[wrapi(idx + dir, 0, _title_char_choices.size())].get("id", "default"))
 
+	# Turning a mod menu off in Options counts as choosing the vanilla menu: no offer banner afterwards.
+	if key == "mod_main_menu" and not Save.mod_main_menu:
+		Save.mod_main_menu_dismissed = ModMenus.main_signature()
+	if key == "mod_pause_menu" and not Save.mod_pause_menu:
+		Save.mod_pause_menu_dismissed = ModMenus.pause_signature()
 	Save.save_settings()
 	if key == "show_fps":
 		DebugConsole.refresh_fps_overlay()

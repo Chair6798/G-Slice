@@ -84,6 +84,7 @@ func configure(data: Variant) -> void:
 		off = Vector2(float(d.get("offsetX", 0.0)), float(d.get("offsetY", 0.0)))
 	setup(id, is_player, pixel, sc, fx, off, sb)
 
+var auto_update := true
 var _anims := {}
 var _anim := ""
 var _anim_t := 0.0
@@ -101,6 +102,16 @@ func _play(n: String, fallback := "") -> void:
 
 func _anim_done() -> bool:
 	return _anims.has(_anim) and _anim_t * 24.0 >= _anims[_anim].size()
+
+func play_animation(anim: String) -> void:
+	if not _anims.is_empty():
+		_play(anim, "idle")
+		return
+	match anim:
+		"losing": cur = 1 if frame_count >= 2 else 0
+		"winning": cur = 2 if frame_count >= 3 else 0
+		_: cur = 0
+	queue_redraw()
 
 ## health is 0..2 (V-Slice), from this icon's point of view
 func update_health(health_percent: float) -> void:

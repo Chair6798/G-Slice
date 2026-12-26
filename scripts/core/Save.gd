@@ -31,6 +31,12 @@ var menu_music := "default"
 var title_logo := "default"
 var title_character := "default"
 var show_fps := false
+## Mod custom menus: off by default (vanilla menus). When off and an enabled mod provides a custom
+## menu, the vanilla menu offers it once (see ModMenus / ModMenuOffer).
+var mod_main_menu := false
+var mod_pause_menu := false
+var mod_main_menu_dismissed := ""
+var mod_pause_menu_dismissed := ""
 ## CoolHUD 2 (v2.0.4, native): master switch + the mod's own options (same keys as its FlxSave).
 var coolhud := true
 const COOLHUD_DEFAULTS := {"c2_showHits": true, "c2_mergeMisses": false, "c2_mergeBadShit": false,
@@ -66,6 +72,10 @@ func _ready() -> void:
 		title_logo = str(cfg.get_value("settings", "title_logo", title_logo))
 		title_character = str(cfg.get_value("settings", "title_character", title_character))
 		show_fps = bool(cfg.get_value("settings", "show_fps", show_fps))
+		mod_main_menu = bool(cfg.get_value("settings", "mod_main_menu", mod_main_menu))
+		mod_pause_menu = bool(cfg.get_value("settings", "mod_pause_menu", mod_pause_menu))
+		mod_main_menu_dismissed = str(cfg.get_value("settings", "mod_main_menu_dismissed", mod_main_menu_dismissed))
+		mod_pause_menu_dismissed = str(cfg.get_value("settings", "mod_pause_menu_dismissed", mod_pause_menu_dismissed))
 		coolhud = bool(cfg.get_value("coolhud", "enabled", coolhud))
 		for k in COOLHUD_DEFAULTS:
 			coolhud_opts[k] = bool(cfg.get_value("coolhud", k, COOLHUD_DEFAULTS[k]))
@@ -102,6 +112,10 @@ func save_settings() -> void:
 	cfg.set_value("settings", "title_logo", title_logo)
 	cfg.set_value("settings", "title_character", title_character)
 	cfg.set_value("settings", "show_fps", show_fps)
+	cfg.set_value("settings", "mod_main_menu", mod_main_menu)
+	cfg.set_value("settings", "mod_pause_menu", mod_pause_menu)
+	cfg.set_value("settings", "mod_main_menu_dismissed", mod_main_menu_dismissed)
+	cfg.set_value("settings", "mod_pause_menu_dismissed", mod_pause_menu_dismissed)
 	cfg.set_value("coolhud", "enabled", coolhud)
 	for k in COOLHUD_DEFAULTS:
 		cfg.set_value("coolhud", k, ch(k))

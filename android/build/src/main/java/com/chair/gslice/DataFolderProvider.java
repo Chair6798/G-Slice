@@ -1,4 +1,4 @@
-package com.chair.fnfgodot;
+package com.chair.gslice;
 
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
@@ -18,7 +18,7 @@ import java.util.LinkedList;
 
 /**
  * Shows the game's external files dir (Android/data/<package>/files, with the mods folder) as its own root
- * "FNF Godot" in the system Files app (Storage Access Framework). Same idea as funkin.provider.DataFolderProvider
+ * "G-Slice" in the system Files app (Storage Access Framework). Same idea as funkin.provider.DataFolderProvider
  * in FunkinCrew/Funkin (itself based on Termux' provider); adds renameDocument and keeps every access inside
  * the base directory. Everything else in the game is GDScript.
  */
@@ -58,7 +58,7 @@ public class DataFolderProvider extends DocumentsProvider {
     row.add(Root.COLUMN_DOCUMENT_ID, getDocIdForFile(BASE_DIR));
     row.add(Root.COLUMN_SUMMARY, "mods");
     row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_SEARCH | Root.FLAG_SUPPORTS_IS_CHILD | Root.FLAG_LOCAL_ONLY);
-    row.add(Root.COLUMN_TITLE, "FNF Godot");
+    row.add(Root.COLUMN_TITLE, "G-Slice");
     row.add(Root.COLUMN_MIME_TYPES, "*/*");
     row.add(Root.COLUMN_AVAILABLE_BYTES, BASE_DIR.getFreeSpace());
     int icon = iconRes();

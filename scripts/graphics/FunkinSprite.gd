@@ -418,6 +418,8 @@ func _compute_base(f: Dictionary) -> Transform2D:
 	var fy := flip_y != bool(cur_anim.get("flip_y", false))
 	if fx or fy:
 		var w := flip_width if flip_width >= 0.0 else size.x
+		if f.has("flip_w"):
+			w = float(f["flip_w"])  # multi-atlas sub-atlas frame: its own timeline bounds width
 		var h := size.y
 		base = base * Transform2D(Vector2(-1 if fx else 1, 0), Vector2(0, -1 if fy else 1), Vector2(w if fx else 0.0, h if fy else 0.0))
 	var cs: Vector2 = Vector2.ZERO

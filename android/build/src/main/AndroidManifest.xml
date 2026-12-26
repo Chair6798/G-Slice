@@ -52,10 +52,10 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- "FNF Godot" root in the system Files app: Android/data/<package>/files (mods folder) -->
+        <!-- "G-Slice" root in the system Files app: Android/data/<package>/files (mods folder) -->
         <provider
-            android:name="com.chair.fnfgodot.DataFolderProvider"
-            android:authorities="com.chair.fnfgodot.documents"
+            android:name="com.chair.gslice.DataFolderProvider"
+            android:authorities="com.chair.gslice.documents"
             android:grantUriPermissions="true"
             android:exported="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">
