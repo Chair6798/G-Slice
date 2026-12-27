@@ -363,10 +363,16 @@ func get_anim_offsets() -> Vector2:
 	return cur_anim["offsets"]
 
 ## Size of the current frame (unscaled), like FlxSprite.frameWidth/frameHeight.
+## FlxAnimate (script atlas sprites / animateatlas stage props, flx_label_shift) reports the timeline bounds
+## size instead: constant for the whole animation, independent of how much the current frame draws.
 func frame_size() -> Vector2:
 	var f := current_frame()
 	if f.is_empty():
 		return Vector2.ZERO
+	if flx_label_shift and f.has("timeline_size"):
+		var ts: Vector2 = f["timeline_size"]
+		if ts.x > 0.0 and ts.y > 0.0:
+			return ts
 	return f["size"]
 
 ## Scaled size (FlxSprite.width/height after updateHitbox)
@@ -429,6 +435,18 @@ func _compute_base(f: Dictionary) -> Transform2D:
 		base = base * Transform2D(0.0, cs)
 	if stage_matrix != Transform2D.IDENTITY:
 		base = base * stage_matrix
+	if flx_label_shift and _animate != null and rotation == 0.0 and scale.x != 0.0 and scale.y != 0.0 \
+			and (not is_equal_approx(scale.x, 1.0) or not is_equal_approx(scale.y, 1.0)):
+		# FlxSprite scales (and rotates) around origin = frame centre; the node scale acts around the top-left.
+		# Without updateHitbox() (which sets offset = origin * (1 - scale) and re-anchors the top-left) a scaled
+		# atlas sprite must move by origin * (1 - scale): local shift = that / scale, since the node scales it.
+		# (Whitty X-PANSION overhead pico: PicoFourthWall screenCenter() then scale 0.7 ended up ~600 px left.)
+		# Screen shift = (origin - offset) * (1 - scale): the node's own -offset is scaled by the node, while
+		# Flixel adds origin - offset after scaling, so after updateHitbox() (offset = origin * (1 - scale))
+		# the shift is zero and the top-left stays anchored, as in Flixel.
+		var o := frame_size() * 0.5 - offset - get_anim_offsets()
+		var l := Vector2(o.x * (1.0 - scale.x) / scale.x, o.y * (1.0 - scale.y) / scale.y)
+		base = Transform2D(0.0, l) * base
 	return base
 
 func _sync_clip_layers(container: Node2D, cmds: Array, base: Transform2D, mod: Color, use_rect_clip: bool, rect_clip: Rect2, inherit_mat: bool) -> void:

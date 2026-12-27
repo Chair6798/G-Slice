@@ -698,6 +698,30 @@ func build_frames(prefix: String, indices: Array = [], prefer_symbol := false, k
 		if not from_symbol and shift == Transform2D.IDENTITY:
 			_main_frame_bounds[start + int(i)] = b if not cmds.is_empty() else null
 		frame_list.append({"cmds": cmds, "size": b.size, "bounds": b, "atlas": true, "symbol_aligned": from_symbol, "has_clip": cmds_has_clip(cmds)})
+	# flixel-animate: FlxSprite.frameWidth/frameHeight of an atlas sprite = the CURRENT timeline's _bounds
+	# (union of all its frames), not the drawn extent of the current frame. Scripts that centre a sprite
+	# (screenCenter) or read width/height rely on that (Whitty X-PANSION overhead pico: PicoFourthWall).
+	var tl_size := Vector2.ZERO
+	if from_symbol:
+		if _symbol_bounds.has(prefix):
+			tl_size = (_symbol_bounds[prefix] as Rect2).size
+		else:
+			var su := Rect2()
+			var sfirst := true
+			for i in length:
+				var cm2: Array = []
+				render_timeline(layers, i, Transform2D.IDENTITY, Color.WHITE, cm2)
+				if cm2.is_empty():
+					continue
+				var bb2 := cmds_bounds(cm2)
+				su = bb2 if sfirst else su.merge(bb2)
+				sfirst = false
+			_symbol_bounds[prefix] = su
+			tl_size = su.size
+	else:
+		tl_size = main_bounds().size
+	for fr in frame_list:
+		fr["timeline_size"] = tl_size
 	return frame_list
 
 var _main_bounds = null

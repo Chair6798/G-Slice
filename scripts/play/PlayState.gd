@@ -146,6 +146,10 @@ var _loading_song := true
 var _song_load_screen: CanvasLayer = null
 const SongLoadingScreenScript = preload("res://scripts/play/SongLoadingScreen.gd")
 
+## Solid black cover kept over the scene from the moment the song loading screen goes away until every
+## stage prop / character / script object is placed and the camera is snapped (see _show_startup_cover).
+var _startup_cover: CanvasLayer = null
+
 func setup(p: Dictionary) -> void:
 	params = p
 
@@ -215,8 +219,12 @@ func _ready() -> void:
 		return
 	if not await _song_load_step("Preparing song...", 1.0):
 		return
-	# Scripts may start cutscenes / dialogues from onCreate / onCountdownStart: uncover the scene first.
-	await _hide_song_load_screen()
+	# The loading screen used to fade out here, before onCreate / onSongLoaded ran and before the camera was
+	# snapped, so the half-placed scene (and script sprites such as overhead pico's PicoFourthWall on
+	# camCutscene, drawn above the loading screen) flashed for a few frames. Put an opaque black cover over
+	# everything instead and drop the loading screen behind it.
+	_show_startup_cover()
+	_drop_song_load_screen()
 	if not is_inside_tree():
 		return
 	for pn in _pending_hud:
@@ -241,7 +249,6 @@ func _ready() -> void:
 	Paths.crumb("hud/audio/notes/controls built")
 	if not await _song_load_step("Preparing song...", 1.0):
 		return
-	_loading_song = false
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	# Events at/below t=0 are applied immediately so the camera starts in the right place.
 	events = []
@@ -263,7 +270,15 @@ func _ready() -> void:
 	conductor.update(song_time)
 	last_beat = conductor.current_beat
 	_update_camera(0.0)
+	# Let one frame pass so layout / transforms of everything placed above settle while still covered and held.
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	_loading_song = false
 	_begin_countdown()
+	# Scripts may start cutscenes / dialogues / videos from onCountdownStart: uncover right after it returns,
+	# before the next frame is drawn, so a cutscene is never hidden by the cover.
+	_hide_startup_cover()
 
 var _zoom_set_by_event := false
 
@@ -627,12 +642,33 @@ func _song_load_step(status: String, ratio: float, detail := "") -> bool:
 	await get_tree().process_frame
 	return is_inside_tree()
 
-## Fades the overlay out before script callbacks (onCreate ...) so cutscenes / dialogues are never covered.
-## _loading_song stays true until the remaining stages (audio, notes, controls) are built.
-func _hide_song_load_screen() -> void:
+## Removes the loading screen at once (the black startup cover is already on top of it).
+func _drop_song_load_screen() -> void:
 	if _song_load_screen and is_instance_valid(_song_load_screen):
-		await _song_load_screen.fade_out_and_free(0.2)
+		_song_load_screen.queue_free()
 	_song_load_screen = null
+
+## Black cover above the stage (0), HUD (1), loading screen / touch controls (2), camCutscene (3),
+## subtitles (4), below videos (95) so a video is never covered, the pause menu (98), the transition (100)
+## and the debug console.
+func _show_startup_cover() -> void:
+	if _startup_cover != null and is_instance_valid(_startup_cover):
+		return
+	var cl := CanvasLayer.new()
+	cl.name = "StartupCover"
+	cl.layer = 94
+	var r := ColorRect.new()
+	r.color = Color.BLACK
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cl.add_child(r)
+	add_child(cl)
+	_startup_cover = cl
+
+func _hide_startup_cover() -> void:
+	if _startup_cover != null and is_instance_valid(_startup_cover):
+		_startup_cover.queue_free()
+	_startup_cover = null
 
 ## Stage.addCharacter(char, BF/DAD/GF) from scripts (ChangeCharacter events): the new character takes the slot
 ## of the old one (position from the stage data), the old one (destroyed by the script) is freed.
