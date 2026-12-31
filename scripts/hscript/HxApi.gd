@@ -342,6 +342,26 @@ class CameraShim extends Shim:
 			var tw := HxApi.tree().root.create_tween()
 			tw.tween_interval(maxf(0.0001, HxApi.num(duration, 1.0)))
 			tw.tween_callback(func(): HxApi.call_any(cb, []))
+	## FlxCamera.target: the object the camera follows. V-Slice's PlayState follows cameraFollowPoint;
+	## tweenCameraToFollowPoint sets target = null for the duration of the tween. Scripts set it back to
+	## cameraFollowPoint to resume following (randy-dancing-meme SayoUtil.moveCamera).
+	var _target_cleared := false
+	var _target = null
+	func hx_get_target():
+		if which != "game" or _target_cleared:
+			return null if _target_cleared else _target
+		var ps = HxApi.play_state
+		if ps == null or not is_instance_valid(ps):
+			return null
+		return _target if _target != null else ps.hx_get_camera_follow_point_shim()
+	func hx_set_target(v) -> void:
+		_target = v
+		_target_cleared = v == null
+		if which != "game":
+			return
+		var ps = HxApi.play_state
+		if ps != null and is_instance_valid(ps):
+			ps.hx_cam_follow_disabled = v == null
 	func hx_get_zoom() -> float:
 		var ps = HxApi.play_state
 		return ps.current_camera_zoom if ps else 1.0
@@ -639,6 +659,20 @@ class PlayStateShim extends Shim:
 	func hx_get_defaultHUDCameraZoom(): return 1.0
 	func hx_get_controls(): return HxShims.ControlsShim.new()
 	func hx_get_currentCameraZoom(): return ps.current_camera_zoom
+	## PlayState.cameraZoomTween: the FlxTween created by the last tweenCameraZoom / ZoomCamera event with a
+	## duration (V-Slice keeps it so scripts can cancel it or check whether it is still running).
+	func hx_get_cameraZoomTween():
+		if ps == null or not is_instance_valid(ps):
+			return null
+		var tw: Tween = ps.zoom_tween
+		if tw == null:
+			return null
+		if ps.hx_zoom_tween_handle == null or ps.hx_zoom_tween_handle.tw != tw:
+			var h := HxApi.TweenHandle.new()
+			h.tw = tw
+			h.target = ps
+			ps.hx_zoom_tween_handle = h
+		return ps.hx_zoom_tween_handle
 	func hx_set_currentCameraZoom(v) -> void: ps.current_camera_zoom = HxApi.num(v, 1.0)
 	func hx_get_cameraBopMultiplier(): return ps.camera_bop_multiplier
 	func hx_set_cameraBopMultiplier(v) -> void: ps.camera_bop_multiplier = HxApi.num(v, 1.0)
@@ -812,6 +846,12 @@ class ConductorShim extends Shim:
 	func hx_get_bpm(): return _c().bpm if _c() else 100.0
 	func hx_get_beatLengthMs(): return _c().beat_length_ms if _c() else 600.0
 	func hx_get_stepLengthMs(): return _c().step_length_ms if _c() else 150.0
+	func hx_get_currentStepTime(): return _c().current_step_time if _c() else 0.0
+	func hx_get_currentBeatTime(): return _c().current_beat_time if _c() else 0.0
+	## Conductor.getTimeInSteps(ms): time in ms -> step time (fractional), honouring BPM changes.
+	func getTimeInSteps(ms = 0.0) -> float:
+		var c = _c()
+		return c.get_step_time_in_ms(HxApi.num(ms)) if c else HxApi.num(ms) / 150.0
 	func hx_get_stepLength(): return _c().step_length_ms if _c() else 150.0
 	func hx_get_combinedOffset(): return _c().instrumental_offset if _c() else 0.0
 	func getBeatTimeInMs(beat = 0.0) -> float: return _c().get_beat_time_in_ms(HxApi.num(beat)) if _c() else HxApi.num(beat) * 600.0
@@ -2202,6 +2242,11 @@ class CharacterShim extends SpriteShim:
 	## BaseCharacter.destroy() on one of the playing characters (ChangeCharacter events): hidden now, freed when
 	## Stage.addCharacter puts the replacement in (PlayState keeps using the reference until then).
 	func destroy() -> void:
+		# A character cached by a persistent module (randy-dancing-meme SayoCharacter.cache) is freed with the
+		# previous PlayState; PREDELETE detaches the shim (spr = null). With no girlfriend (gf = null) a plain
+		# `spr in [bf, gf, dad]` test was true for that null, and `spr.visible = false` raised a script error.
+		if spr == null or not is_instance_valid(spr):
+			return
 		var ps = HxApi.play_state
 		if ps != null and is_instance_valid(ps) and spr in [ps.bf, ps.gf, ps.dad]:
 			spr.visible = false

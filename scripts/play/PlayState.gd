@@ -118,6 +118,8 @@ var hud_zoom_intensity := 0.015 * 2.0
 var camera_zoom_rate := DEFAULT_ZOOM_RATE
 var hud_zoom := 1.0
 var zoom_tween: Tween
+var hx_zoom_tween_handle = null  # HxApi.TweenHandle for the current zoom_tween (PlayState.cameraZoomTween)
+var hx_cam_follow_disabled := false  # FlxG.camera.target == null (script disabled camera following)
 
 # game over
 var go_state := ""
@@ -1602,9 +1604,11 @@ func _event_focus_camera(e: SongEventData) -> void:
 	match ease:
 		"CLASSIC":
 			cam_locked_tween = false
+			hx_cam_follow_disabled = false
 			cam_follow = target
 		"INSTANT":
 			cam_locked_tween = false
+			hx_cam_follow_disabled = false
 			cam_follow = target
 			cam_pos = target
 		_:
@@ -1665,6 +1669,8 @@ func _update_camera(delta: float) -> void:
 	var vs := get_viewport_rect().size
 	if cam_locked_tween:
 		cam_pos = cam_follow
+	elif hx_cam_follow_disabled:
+		pass  # FlxG.camera.target == null: the camera stays where it is
 	else:
 		var lerp_amt := 1.0 - pow(1.0 - DEFAULT_CAMERA_FOLLOW_RATE, delta * 60.0)
 		cam_pos = cam_pos.lerp(cam_follow, lerp_amt)
@@ -2504,3 +2510,10 @@ func _game_over_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("back"):
 		go_music.stop()
 		_exit_to_menu()
+
+## PlayState.cameraFollowPoint as the object scripts compare against FlxG.camera.target.
+var _hx_follow_point_shim = null
+func hx_get_camera_follow_point_shim():
+	if _hx_follow_point_shim == null:
+		_hx_follow_point_shim = HxShims.VecShim.bind(self, "cam_follow")
+	return _hx_follow_point_shim

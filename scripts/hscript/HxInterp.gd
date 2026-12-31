@@ -619,7 +619,16 @@ func _get_id(name: String, env: Env, this_obj, ln: int):
 	warn("unknown identifier '%s'" % name, ln)
 	return null
 
+## True when `o` is a Godot Object that has already been freed (e.g. a sprite kept by a persistent
+## module after its PlayState was freed). Such values must behave like null instead of raising
+## "previously freed instance" errors (or crashing in native code on some platforms).
+static func is_freed(o) -> bool:
+	return typeof(o) == TYPE_OBJECT and not is_instance_valid(o)
+
 func get_member(obj, name: String, ln: int):
+	if is_freed(obj):
+		warn("access of '.%s' on a freed object" % name, ln)
+		return null
 	if obj is HxClassRef:
 		return class_static_get(obj, name, ln)
 	if obj is HxInstance:
@@ -737,6 +746,9 @@ func _assign_to(target: Array, value, env: Env, this_obj) -> void:
 			warn("invalid assignment target", target[1])
 
 func set_member(obj, name: String, value, ln: int) -> void:
+	if is_freed(obj):
+		warn("cannot set '.%s' on a freed object" % name, ln)
+		return
 	if obj is HxClassRef:
 		_static_set(obj.cls, name, value)
 		return
@@ -799,6 +811,9 @@ func _eval_call(node: Array, env: Env, this_obj):
 	return call_value(fn, args, node[1])
 
 func call_method(obj, name: String, args: Array, ln: int):
+	if is_freed(obj):
+		warn("cannot call '.%s()' on a freed object" % name, ln)
+		return null
 	if obj is HxFunction and name == "bind":
 		return obj.bind_args(args)
 	if obj is HxClassRef:
