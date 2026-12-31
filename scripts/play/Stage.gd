@@ -57,6 +57,10 @@ func build(p_stage_id: String) -> bool:
 		else:
 			spr.load_image(Paths.image(_lib(asset), ".png", [data["directory"]]))
 		spr.scale = p["scale"]
+		# V-Slice Stage.buildStage(): propSprite.updateHitbox() after setting the prop's scale.
+		# This anchors scaled atlas props at their top-left (x/y), unlike script sprites that only set scale.
+		spr.stage_prop_hitbox = true
+		spr.stage_prop_hitbox_scale = spr.scale.abs()
 		spr.flip_x = p["flipX"]
 		spr.flip_y = p["flipY"]
 		spr.world_pos = p["position"]

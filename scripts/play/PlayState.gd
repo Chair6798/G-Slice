@@ -390,6 +390,7 @@ func hx_add_object(n: Node) -> void:
 		(cutscene_root if cam == "cutscene" else hud).add_child(n)
 		if not hx_screen_objects.has(n): hx_screen_objects.append(n)
 		if n is FunkinSprite: n.position = n.world_pos
+		elif n is HxGroupNode: _sync_screen_group(n)
 	else:
 		# PlayState.add(): a member after the stage group, so drawn over every stage prop / character
 		# (unless its zIndex is negative and refresh() sorts it below the stage).
@@ -398,6 +399,15 @@ func hx_add_object(n: Node) -> void:
 		else:
 			stage.add_child(n)
 		if not stage.world_objects.has(n): stage.world_objects.append(n)
+
+# FlxSpriteGroup members store absolute coordinates. On screen cameras (camHUD / camCutscene)
+# Stage.apply_scroll() never runs, so copy each member's script position to its drawn node here.
+func _sync_screen_group(g: Node) -> void:
+	for c in g.get_children():
+		if c is FunkinSprite:
+			c.position = c.world_pos
+		elif c is HxGroupNode:
+			_sync_screen_group(c)
 
 var _over: Node2D = null
 func _world_over() -> Node2D:
@@ -1080,6 +1090,9 @@ func _layout_hud() -> void:
 		var y := (vs.y - player_strumline.get_height() - STRUMLINE_Y_OFFSET) if downscroll else STRUMLINE_Y_OFFSET
 		player_strumline.position = Vector2(vs.x / 2.0 + STRUMLINE_X_OFFSET, y)
 		opponent_strumline.position = Vector2(STRUMLINE_X_OFFSET, y)
+		if Save.is_pc():
+			# PC: mirror the player's distance from the right edge onto the opponent's left edge.
+			opponent_strumline.position.x = vs.x - (player_strumline.position.x + player_strumline.get_width())
 	_apply_strumline_options(vs)
 	var health_down := downscroll or arrows_layout
 	var bar_size := health_bar_bg.frame_size()
@@ -1227,6 +1240,8 @@ func _process(delta: float) -> void:
 	for o in hx_screen_objects:
 		if is_instance_valid(o) and o is FunkinSprite:
 			o.position = o.world_pos
+		elif is_instance_valid(o) and o is HxGroupNode:
+			_sync_screen_group(o)
 	if countdown_held:
 		# a script cutscene runs before the countdown: the song clock stays put
 		_hx("onUpdate", {"elapsed": delta})
@@ -1545,14 +1560,17 @@ func _handle_event(e: SongEventData) -> void:
 					else:
 						_apply_ease(create_tween(), str(e.get_string("ease", "linear")), str(e.get_string("easeDir", ""))).tween_property(sl, "scroll_speed", target_speed, dur)
 		"SetTargetBopSpeed":
+			# SetTargetBopSpeedSongEvent: target.danceEvery = rate, unclamped. rate 0 stops the beat dance
+			# (Bopper.onStepHit: danceEvery > 0), e.g. Whitty X-PANSION overhead pico stops nene-standing
+			# before raiseKnife / knifeThrow, which are played with force = false.
 			var tgt := str(e.get_string("target", "girlfriend")).to_lower()
 			var rate: float = e.get_float("rate", 1.0)
 			if tgt == "girlfriend" or tgt == "gf" or tgt == "all":
-				if gf: gf.dance_every = maxf(0.25, rate)
+				if gf: gf.dance_every = rate
 			if tgt == "boyfriend" or tgt == "bf" or tgt == "all":
-				if bf: bf.dance_every = maxf(0.25, rate)
+				if bf: bf.dance_every = rate
 			if tgt == "dad" or tgt == "opponent" or tgt == "all":
-				if dad: dad.dance_every = maxf(0.25, rate)
+				if dad: dad.dance_every = rate
 		_:
 			print("[PlayState] Unhandled song event: ", e.event_kind, " ", e.value)
 

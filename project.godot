@@ -16,9 +16,15 @@ run/max_fps=0
 Paths="*res://scripts/core/Paths.gd"
 Save="*res://scripts/core/Save.gd"
 GlobalAudio="*res://scripts/core/GlobalAudio.gd"
+VolumeKeys="*res://scripts/core/VolumeKeys.gd"
 Transition="*res://scripts/core/Transition.gd"
 DebugConsole="*res://scripts/core/DebugConsole.gd"
 GdModLoader="*res://scripts/core/GdModLoader.gd"
+VLCStartup="*res://scripts/core/VLCStartup.gd"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gslice-vlc-export/plugin.cfg")
 
 [display]
 

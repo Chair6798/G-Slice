@@ -208,7 +208,7 @@ func _load(dir_path: String) -> bool:
 				labels[str(fr["N"])] = [int(fr["I"]), int(fr["DU"])]
 	return true
 
-func timeline_length(layers: Array) -> int:
+static func timeline_length(layers: Array) -> int:
 	var l := 0
 	for layer in layers:
 		for fr in layer.get("FR", []):
@@ -542,7 +542,9 @@ func _flush_clipped(clippers: Dictionary, mask_cache: Dictionary, clpb: String, 
 		out.append(["__clip__", mask_cmds, clipped_cmds])
 
 func _render_element(el: Dictionary, local_frame: int, xform: Transform2D, color: Color, out: Array, depth: int, blur := Vector3.ZERO) -> void:
-	if el.has("ASI"):
+	if el.has("__animate_instance"):
+		out.append(["__dynamic__", el["__animate_instance"], xform, color])
+	elif el.has("ASI"):
 		var a: Dictionary = el["ASI"]
 		var sp_name := str(a["N"])
 		var sp = sprites.get(sp_name)
@@ -598,7 +600,13 @@ static func cmds_bounds(cmds: Array) -> Rect2:
 	var first := true
 	for c in cmds:
 		if c[0] is String:
-			if c[0] == "__clip__":
+			if c[0] == "__dynamic__":
+				var dynamic_cmds: Array = c[1].resolve(c[2], c[3])
+				if not dynamic_cmds.is_empty():
+					var db := cmds_bounds(dynamic_cmds)
+					r = db if first else r.merge(db)
+					first = false
+			elif c[0] == "__clip__":
 				var mb := cmds_bounds(c[1])
 				var cb := cmds_bounds(c[2])
 				if mb.has_area() and cb.has_area() and mb.intersects(cb):

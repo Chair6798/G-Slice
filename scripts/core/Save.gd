@@ -20,6 +20,12 @@ var subtitles := true
 var extended_freeplay := false
 var camera_zoom_bop := true
 var force_touch_controls := false
+## PC keyboard rebinds (Controls menu): action -> Array of physical keycodes (KEY_NONE = empty slot).
+## Empty dictionary = defaults. Ignored on Android (touch controls).
+var key_binds := {}
+## PC master volume (Volume Up / Down / Mute keys), 0..1 and mute flag.
+var master_volume := 1.0
+var master_muted := false
 ## Vibration (V-Slice "Haptics"): on/off + strength in % (scales amplitude and duration, see Haptics.gd).
 var haptics := true
 var haptics_strength := 70.0
@@ -76,9 +82,14 @@ func _ready() -> void:
 		mod_pause_menu = bool(cfg.get_value("settings", "mod_pause_menu", mod_pause_menu))
 		mod_main_menu_dismissed = str(cfg.get_value("settings", "mod_main_menu_dismissed", mod_main_menu_dismissed))
 		mod_pause_menu_dismissed = str(cfg.get_value("settings", "mod_pause_menu_dismissed", mod_pause_menu_dismissed))
+		var kb = cfg.get_value("controls", "keys", {})
+		key_binds = kb if kb is Dictionary else {}
+		master_volume = clampf(float(cfg.get_value("settings", "master_volume", master_volume)), 0.0, 1.0)
+		master_muted = bool(cfg.get_value("settings", "master_muted", master_muted))
 		coolhud = bool(cfg.get_value("coolhud", "enabled", coolhud))
 		for k in COOLHUD_DEFAULTS:
 			coolhud_opts[k] = bool(cfg.get_value("coolhud", k, COOLHUD_DEFAULTS[k]))
+	apply_key_binds()  # saved PC rebinds (loaded above)
 	# Mod scanning/indexing is deferred to BootState (or Paths.ensure_mods_loaded() for direct CLI launches)
 	# so autoload _ready() finishes immediately and the boot splash does not freeze on large mod packs.
 
@@ -116,6 +127,9 @@ func save_settings() -> void:
 	cfg.set_value("settings", "mod_pause_menu", mod_pause_menu)
 	cfg.set_value("settings", "mod_main_menu_dismissed", mod_main_menu_dismissed)
 	cfg.set_value("settings", "mod_pause_menu_dismissed", mod_pause_menu_dismissed)
+	cfg.set_value("controls", "keys", key_binds)
+	cfg.set_value("settings", "master_volume", master_volume)
+	cfg.set_value("settings", "master_muted", master_muted)
 	cfg.set_value("coolhud", "enabled", coolhud)
 	for k in COOLHUD_DEFAULTS:
 		cfg.set_value("coolhud", k, ch(k))
@@ -189,6 +203,130 @@ func set_level_score(level_id: String, diff: String, score: int) -> void:
 func use_touch() -> bool:
 	return force_touch_controls or OS.has_feature("mobile")
 
+## Desktop (PC) build: keyboard features (Controls menu, volume keys, mirrored opponent strumline).
+static func is_pc() -> bool:
+	return OS.get_name() != "Android" and not OS.has_feature("mobile")
+
+## Rebindable keyboard controls, in Controls menu order. Slots = binding columns shown / stored.
+## Groups: a key may not be shared inside one group (V-Slice ControlsMenu.controlGroups).
+const CONTROL_SLOTS := 3
+const CONTROL_LIST := [
+	{"id": "note_left", "label": "LEFT", "group": "notes", "header": "NOTES"},
+	{"id": "note_down", "label": "DOWN", "group": "notes"},
+	{"id": "note_up", "label": "UP", "group": "notes"},
+	{"id": "note_right", "label": "RIGHT", "group": "notes"},
+	{"id": "menu_left", "label": "LEFT", "group": "ui", "header": "UI"},
+	{"id": "menu_down", "label": "DOWN", "group": "ui"},
+	{"id": "menu_up", "label": "UP", "group": "ui"},
+	{"id": "menu_right", "label": "RIGHT", "group": "ui"},
+	{"id": "accept", "label": "ACCEPT", "group": "ui", "required": true},
+	{"id": "back", "label": "BACK", "group": "ui", "required": true},
+	{"id": "pause", "label": "PAUSE", "group": "ui"},
+	{"id": "reset", "label": "RESET SONG", "group": "ui"},
+	{"id": "volume_up", "label": "UP", "group": "volume", "header": "VOLUME"},
+	{"id": "volume_down", "label": "DOWN", "group": "volume"},
+	{"id": "volume_mute", "label": "MUTE", "group": "volume"},
+]
+## Current G-Slice defaults (unchanged), padded to CONTROL_SLOTS with KEY_NONE.
+const DEFAULT_KEYS := {
+	"note_left": [KEY_LEFT, KEY_A, KEY_D],
+	"note_down": [KEY_DOWN, KEY_S, KEY_F],
+	"note_up": [KEY_UP, KEY_W, KEY_J],
+	"note_right": [KEY_RIGHT, KEY_K],
+	"pause": [KEY_ENTER, KEY_ESCAPE, KEY_P],
+	"reset": [KEY_R],
+	"back": [KEY_ESCAPE, KEY_BACKSPACE],
+	"accept": [KEY_ENTER, KEY_SPACE, KEY_KP_ENTER],
+	"menu_up": [KEY_UP, KEY_W],
+	"menu_down": [KEY_DOWN, KEY_S],
+	"menu_left": [KEY_LEFT, KEY_A],
+	"menu_right": [KEY_RIGHT, KEY_D],
+	"volume_up": [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD],
+	"volume_down": [KEY_MINUS, KEY_KP_SUBTRACT],
+	"volume_mute": [KEY_0, KEY_KP_0],
+}
+
+func default_keys(action: String) -> Array:
+	var out: Array = (DEFAULT_KEYS.get(action, []) as Array).duplicate()
+	while out.size() < CONTROL_SLOTS:
+		out.append(KEY_NONE)
+	return out
+
+func bound_keys(action: String) -> Array:
+	if is_pc() and key_binds.has(action) and key_binds[action] is Array:
+		var out: Array = []
+		for k in key_binds[action]:
+			out.append(int(k))
+		while out.size() < CONTROL_SLOTS:
+			out.append(KEY_NONE)
+		return out.slice(0, CONTROL_SLOTS)
+	return default_keys(action)
+
+func control_info(action: String) -> Dictionary:
+	for c in CONTROL_LIST:
+		if c["id"] == action:
+			return c
+	return {}
+
+## Sets one slot. Returns "" on success, otherwise an English message explaining why it was refused.
+func set_bound_key(action: String, slot: int, key: int) -> String:
+	var keys := bound_keys(action)
+	var info := control_info(action)
+	var changed_other := false
+	if key != KEY_NONE:
+		for c in CONTROL_LIST:
+			var other: String = c["id"]
+			if other == action or c["group"] != info.get("group", ""):
+				continue
+			var ok := bound_keys(other)
+			if ok.has(key):
+				# Same group conflict: the other control loses this key.
+				for i in ok.size():
+					if ok[i] == key:
+						ok[i] = KEY_NONE
+				if c.get("required", false) and not _has_key(ok):
+					return "%s must keep at least one key." % str(c["label"]).capitalize()
+				key_binds[other] = ok
+				changed_other = true
+	var prev: int = keys[slot]
+	keys[slot] = key
+	if info.get("required", false) and not _has_key(keys):
+		return "%s must keep at least one key." % str(info["label"]).capitalize()
+	key_binds[action] = keys
+	apply_key_binds()
+	save_settings()
+	return ""
+
+static func _has_key(keys: Array) -> bool:
+	for k in keys:
+		if int(k) != KEY_NONE:
+			return true
+	return false
+
+func reset_key_binds() -> void:
+	key_binds = {}
+	apply_key_binds()
+	save_settings()
+
+## Rebuilds the keyboard events of every rebindable action from the saved binds (gamepad events kept).
+func apply_key_binds() -> void:
+	if not is_pc():
+		return
+	for c in CONTROL_LIST:
+		var a: String = c["id"]
+		if not InputMap.has_action(a):
+			continue
+		for ev in InputMap.action_get_events(a):
+			if ev is InputEventKey:
+				InputMap.action_erase_event(a, ev)
+		for k in bound_keys(a):
+			if int(k) == KEY_NONE:
+				continue
+			var e := InputEventKey.new()
+			e.physical_keycode = int(k)
+			InputMap.action_add_event(a, e)
+
+
 func _add_action(action: String, keys: Array) -> void:
 	if not InputMap.has_action(action):
 		InputMap.add_action(action, 0.2)
@@ -210,6 +348,10 @@ func _register_inputs() -> void:
 	_add_action("menu_down", [KEY_DOWN, KEY_S])
 	_add_action("menu_left", [KEY_LEFT, KEY_A])
 	_add_action("menu_right", [KEY_RIGHT, KEY_D])
+	_add_action("volume_up", DEFAULT_KEYS["volume_up"])
+	_add_action("volume_down", DEFAULT_KEYS["volume_down"])
+	_add_action("volume_mute", DEFAULT_KEYS["volume_mute"])
+	apply_key_binds()
 	# Gamepad
 	var pads := {"note_left": JOY_BUTTON_DPAD_LEFT, "note_down": JOY_BUTTON_DPAD_DOWN, "note_up": JOY_BUTTON_DPAD_UP, "note_right": JOY_BUTTON_DPAD_RIGHT,
 		"menu_left": JOY_BUTTON_DPAD_LEFT, "menu_down": JOY_BUTTON_DPAD_DOWN, "menu_up": JOY_BUTTON_DPAD_UP, "menu_right": JOY_BUTTON_DPAD_RIGHT,

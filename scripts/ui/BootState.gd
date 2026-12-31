@@ -6,7 +6,7 @@ extends Node2D
 signal progress_changed(phase: String, current: int, total: int, label: String, ratio: float)
 signal loading_finished()
 
-enum Phase { WAIT_FRAME, SCAN, MODS, SCRIPTS, FINALIZE, DONE }
+enum Phase { WAIT_FRAME, SCAN, MODS, SCRIPTS, FINALIZE, DONE, VIDEO }
 
 var _phase: Phase = Phase.WAIT_FRAME
 var _next_state := "res://scripts/ui/TitleState.gd"
@@ -15,6 +15,7 @@ var _force_reload := false
 var _auto_transition := true
 var _budget_ms := 12
 var _progress := 0.0
+var _video_frames := 0
 
 var ui_layer: CanvasLayer
 var root_ctrl: Control
@@ -163,7 +164,18 @@ func _process(_delta: float) -> void:
 	match _phase:
 		Phase.WAIT_FRAME:
 			# Let frame 1 render so the Godot boot splash clears immediately before any filesystem work.
-			_phase = Phase.SCAN
+			if VLCStartup.pending:
+				_set_status("video", 0, 1, "", "Preparing video playback...", "", 0.01)
+				_video_frames = 0
+				_phase = Phase.VIDEO
+			else:
+				_phase = Phase.SCAN
+		Phase.VIDEO:
+			# Render the loading screen before initializing VLC on the main thread.
+			_video_frames += 1
+			if _video_frames >= 2 or not VLCStartup.pending:
+				VLCStartup.ensure_loaded()
+				_phase = Phase.SCAN
 		Phase.SCAN:
 			if Paths.mods_loaded and not _force_reload:
 				HxBridge.load_all()

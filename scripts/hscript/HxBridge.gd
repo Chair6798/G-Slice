@@ -74,7 +74,8 @@ static func begin_load_all() -> Dictionary:
 	if _loaded:
 		return {"done": true, "total": 0}
 	HxApi.install()
-	scripts = {"stage": {}, "song": {}, "character": {}, "module": {}, "notekind": {}, "event": {}}
+	scripts = {"stage": {}, "song": {}, "character": {}, "module": {}, "notekind": {}, "event": {}, "level": {}}
+	HxShims._level_cache = {}
 	var files: Array = []
 	_walk(SCRIPT_ROOT, files)
 	if files.is_empty() and FileAccess.file_exists(SCRIPT_ROOT + "/index.txt"):
@@ -235,6 +236,7 @@ static func category_for(base: String) -> String:
 		"Stage": return "stage"
 		"Song": return "song"
 		"Module", "ScriptedModule": return "module"
+		"Level", "ScriptedLevel": return "level"
 		"NoteKind", "ScriptedNoteKind": return "notekind"
 		"SongEvent", "ScriptedSongEvent": return "event"
 	if base.ends_with("Character"):
@@ -318,11 +320,18 @@ static func dispatch(instances: Array, callback: String, event: Dictionary = {})
 					continue
 		var prev_path := current_dispatch_path
 		current_dispatch_path = str(i.cls.get("script_path", ""))
+		var initial_stage = null
+		if callback == "onCreate" and i.host is HxApi.StageHost and not i.host._initial_create_done:
+			initial_stage = i.host
+			initial_stage._initial_create_done = true
+			initial_stage._creating_initial = true
 		if i.has_method_hx(callback):
 			i.call_hx(callback, [event])
 		elif i.host != null and i.host.has_method(callback):
 			# base class implementation (e.g. Stage.onCreate -> buildStage)
 			i.host.call(callback, event)
+		if initial_stage != null:
+			initial_stage.finish_initial_create()
 		current_dispatch_path = prev_path
 		if event.get("shouldPropagate", true) == false:
 			break  # ScriptEvent.stopPropagation / shouldPropagate = false

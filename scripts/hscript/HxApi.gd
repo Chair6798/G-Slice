@@ -337,6 +337,11 @@ class CameraShim extends Shim:
 	func fade(color = 0xFF000000, duration = 1.0, fade_in = false, cb = null, _f = false) -> void:
 		var ps = HxApi.play_state
 		if ps and ps.has_method("hx_camera_fade"): ps.hx_camera_fade(which, HxApi.color_from_argb(color), HxApi.num(duration, 1.0), bool(fade_in), cb)
+		elif cb != null:
+			# Menus have no camera fade overlay: still run the callback after the fade duration.
+			var tw := HxApi.tree().root.create_tween()
+			tw.tween_interval(maxf(0.0001, HxApi.num(duration, 1.0)))
+			tw.tween_callback(func(): HxApi.call_any(cb, []))
 	func hx_get_zoom() -> float:
 		var ps = HxApi.play_state
 		return ps.current_camera_zoom if ps else 1.0
@@ -1432,15 +1437,23 @@ class SpriteShim extends Shim:
 		ns.world_pos = spr.world_pos
 		ns.position = spr.position
 		ns.scale = spr.scale
-		ns.flip_h = spr.flip_h
-		ns.flip_v = spr.flip_v
+		ns.flip_x = spr.flip_x
+		ns.flip_y = spr.flip_y
 		ns.scroll_factor = spr.scroll_factor
 		ns.z_index = spr.z_index
 		ns.flx_graphic_size = spr.flx_graphic_size
-		if spr._atlas != null: ns._atlas = spr._atlas
+		if spr._sparrow != null: ns._sparrow = spr._sparrow
+		ns.anims = spr.anims.duplicate()
 		if spr._animate != null: ns._animate = spr._animate
 		if not spr.static_frame.is_empty(): ns.static_frame = spr.static_frame.duplicate()
 		return SpriteShim.wrap(ns)
+	## LevelProp.propData (story menu props built by LevelProp.build).
+	func hx_get_propData():
+		if _ok() and spr.has_meta("hx_prop_data"): return spr.get_meta("hx_prop_data")
+		return null
+	func hx_set_propData(v) -> void:
+		if _ok(): spr.set_meta("hx_prop_data", v)
+
 	func hx_get_clipRect(): return spr.clip_obj if _ok() else null
 	func hx_set_clipRect(v) -> void:
 		if not _ok(): return
@@ -1785,6 +1798,8 @@ class SpriteShim extends Shim:
 			spr.flx_hb_scale = spr.scale / spr.flx_graphic_size
 		else:
 			spr.offset = Vector2.ZERO
+		spr.script_hitbox = true
+		spr.script_hitbox_scale = spr.scale.abs()
 		centerOrigin()
 		spr.queue_redraw()
 	func centerOffsets(adjust_position = false) -> void:
@@ -2037,11 +2052,20 @@ class AnimShim extends Shim:
 		var at = owner.spr._animate
 		if at == null: return
 		owner.spr.add_animate_anim(str(name), str(label), HxApi.num(fps, 24), bool(loop), indices if indices is Array else [], false)
-	func addBySymbolIndices(name = "", indices = null, symbol = "", fps = 24, loop = false, _fx = false, _fy = false) -> void:
+	## flixel-animate: addBySymbolIndices(name, symbolName, indices, ?frameRate, ?looped = true, ?flipX, ?flipY)
+	func addBySymbolIndices(name = "", symbol = "", indices = null, fps = null, loop = null, _fx = false, _fy = false) -> void:
 		if not _ok(): return
 		var at = owner.spr._animate
 		if at == null: return
-		owner.spr.add_animate_anim(str(name), str(symbol), HxApi.num(fps, 24), bool(loop), indices if indices is Array else [], true)
+		# Compatibility with scripts written for the previously supported reversed argument order
+		# (QT Rewired SawBladeSprite). An array can never be a symbol name.
+		if symbol is Array and not (indices is Array):
+			var legacy_indices = symbol
+			symbol = indices
+			indices = legacy_indices
+			if loop == null: loop = false
+		var default_fps: float = at.framerate if at.framerate > 0.0 else 24.0
+		owner.spr.add_animate_anim(str(name), str(symbol), HxApi.num(fps, default_fps), true if loop == null else bool(loop), indices if indices is Array else [], true)
 	func addByIndices(name = "", prefix = "", indices = null, _post = "", fps = 24, loop = true, _fx = false, _fy = false) -> void:
 		if _ok(): owner.spr.add_by_prefix(str(name), str(prefix), HxApi.num(fps, 24), bool(loop), indices if indices is Array else [])
 	func add(name = "", frames = null, fps = 24, loop = true, _fx = false, _fy = false) -> void:
@@ -2333,6 +2357,26 @@ class StageHost extends Shim:
 	func getDadPosition(): return HxShims.VecShim.local(_stg.data["characters"].get("dad", {}).get("position", Vector2.ZERO).x, _stg.data["characters"].get("dad", {}).get("position", Vector2.ZERO).y)
 	## Set once the stage's initial zIndex sort (Stage.onCreate / initCharacters -> refresh) is done.
 	var _sorted := false
+	var _initial_create_done := false
+	var _creating_initial := false
+	var _initial_lifted: Array = []
+
+	## V-Slice runs the whole stage onCreate before PlayState.initCharacters(), which ends with
+	## currentStage.refresh(). Our stage (and its characters) already exists at that point, so apply
+	## that initial sort to objects the stage script added now that its onCreate has finished.
+	## Objects added by other scripts earlier (song/modules run first here) keep their existing order.
+	func finish_initial_create() -> void:
+		_creating_initial = false
+		_sorted = true
+		if _stg != null and is_instance_valid(_stg):
+			for o in _initial_lifted:
+				if o == null or not is_instance_valid(o) or o.get_parent() != _stg:
+					continue
+				var ci := o as CanvasItem
+				if ci.has_meta("hx_zindex"):
+					ci.z_index = int(ci.get_meta("hx_zindex"))
+					ci.remove_meta("hx_zindex")
+		_initial_lifted.clear()
 	func hx_m_add(obj = null):
 		var n := HxShims.node_of(obj)
 		if n and n.get_parent() == null:
@@ -2353,6 +2397,8 @@ class StageHost extends Shim:
 					if not ci.has_meta("hx_zindex"):
 						ci.set_meta("hx_zindex", ci.z_index)
 					ci.z_index = top
+				if _creating_initial and (n as CanvasItem).has_meta("hx_zindex"):
+					_initial_lifted.append(n)
 		return obj
 	func insert(_pos = 0, obj = null): return hx_m_add(obj)
 	func hx_m_remove(obj = null, _splice = false):
@@ -2547,10 +2593,240 @@ class AnimateLibraryShim extends Shim:
 				return true
 		return false
 
+## Script-built flixel-animate timelines and cached render textures.
+## X-PANSION's Nene replaces her speaker's wavelength symbols with cached frames driven by audio.
+class AnimateMatrixShim extends Shim:
+	var a := 1.0
+	var b := 0.0
+	var c := 0.0
+	var d := 1.0
+	var tx := 0.0
+	var ty := 0.0
+	func hx_type_name() -> String: return "FlxMatrix"
+	static func from_args(args: Array) -> AnimateMatrixShim:
+		var m := AnimateMatrixShim.new()
+		m.a = HxApi.num(HxApi.arg(args, 0, 1.0))
+		m.b = HxApi.num(HxApi.arg(args, 1, 0.0))
+		m.c = HxApi.num(HxApi.arg(args, 2, 0.0))
+		m.d = HxApi.num(HxApi.arg(args, 3, 1.0))
+		m.tx = HxApi.num(HxApi.arg(args, 4, 0.0))
+		m.ty = HxApi.num(HxApi.arg(args, 5, 0.0))
+		return m
+	func to_transform() -> Transform2D:
+		return Transform2D(Vector2(a, b), Vector2(c, d), Vector2(tx, ty))
+	func identity() -> void:
+		a = 1.0; b = 0.0; c = 0.0; d = 1.0; tx = 0.0; ty = 0.0
+	func translate(x = 0.0, y = 0.0) -> void:
+		tx += HxApi.num(x)
+		ty += HxApi.num(y)
+	func scale(x = 1.0, y = 1.0) -> void:
+		a *= HxApi.num(x); c *= HxApi.num(x); tx *= HxApi.num(x)
+		b *= HxApi.num(y); d *= HxApi.num(y); ty *= HxApi.num(y)
+	func concat(m = null) -> void:
+		if m is AnimateMatrixShim:
+			var t: Transform2D = m.to_transform() * to_transform()
+			a = t.x.x; b = t.x.y; c = t.y.x; d = t.y.y; tx = t.origin.x; ty = t.origin.y
+
+class AnimateCaptureCamera extends Shim:
+	var cmds: Array = []
+	func hx_type_name() -> String: return "FlxCamera"
+
+class AnimateCapturedFrame extends Shim:
+	var cmds: Array = []
+	func hx_type_name() -> String: return "FlxFrame"
+
+class AnimateNewTimeline extends Shim:
+	var layers: Array = []
+	var parent = null
+	var name := ""
+	var frameCount := 0
+	var currentFrame := 0
+	var _bounds = null
+	func hx_type_name() -> String: return "Timeline"
+	func hx_get_layers(): return layers
+	func draw(camera = null, matrix = null, _transform = null, _blend = null, _aa = null, _shader = null) -> void:
+		if camera is AnimateCaptureCamera:
+			var t := Transform2D.IDENTITY
+			if matrix is AnimateMatrixShim: t = matrix.to_transform()
+			var atlas := AnimateAtlas.new()
+			atlas.render_timeline(compile(), currentFrame, t, Color.WHITE, camera.cmds)
+	func compile() -> Array:
+		var out: Array = []
+		for layer in layers:
+			if not (layer is AnimateNewLayer): continue
+			var l: Dictionary = {"LN": layer.name, "FR": [], "__hidden": not bool(layer.visible)}
+			# Index the frames exactly as flixel-animate's frameIndices does.
+			for fi in layer.frameIndices.size():
+				var k := int(layer.frameIndices[fi])
+				if k < 0 or k >= layer.frames.size(): continue
+				var fr = layer.frames[k]
+				var els: Array = []
+				for el in fr.elements:
+					if el is AnimateNewInstance:
+						els.append({"__animate_instance": el})
+				var built: Array = l["FR"]
+				if not built.is_empty() and built[-1].get("__source") == fr and int(built[-1]["I"]) + int(built[-1]["DU"]) == fi:
+					built[-1]["DU"] = int(built[-1]["DU"]) + 1
+				else:
+					built.append({"I": fi, "DU": 1, "E": els, "__source": fr})
+			out.append(l)
+		return out
+
+class AnimateNewLayer extends Shim:
+	var frames: Array = []
+	var frameIndices: Array = []
+	var visible := true
+	var name := ""
+	func hx_type_name() -> String: return "Layer"
+
+class AnimateNewFrame extends Shim:
+	var elements: Array = []
+	var duration := 1
+	var index := 0
+	var name := ""
+	func hx_type_name() -> String: return "Frame"
+	func hx_m_add(el = null) -> void:
+		if el != null and not elements.has(el): elements.append(el)
+
+class AnimateNewInstance extends Shim:
+	var owners: Array = [] # WeakRef to sprites using this element
+	var _frame = null
+	var _visible := true
+	var _matrix = null
+	func hx_type_name() -> String: return "AtlasInstance"
+	func hx_get_frame(): return _frame
+	func hx_set_frame(v) -> void:
+		if _frame != v:
+			_frame = v
+			refresh()
+	func hx_get_visible() -> bool: return _visible
+	func hx_set_visible(v) -> void:
+		if _visible != bool(v):
+			_visible = bool(v)
+			refresh()
+	func hx_get_matrix(): return _matrix
+	func hx_set_matrix(v) -> void:
+		_matrix = v
+		refresh()
+
+	func bind_owner(spr: FunkinSprite) -> void:
+		for w in owners:
+			if w.get_ref() == spr: return
+		owners.append(weakref(spr))
+
+	func resolve(xform: Transform2D, color: Color) -> Array:
+		var out: Array = []
+		if not _visible or not (_frame is AnimateCapturedFrame):
+			return out
+		var local := Transform2D.IDENTITY
+		if _matrix is AnimateMatrixShim: local = _matrix.to_transform()
+		var t: Transform2D = xform * local
+		for src in _frame.cmds:
+			if src[0] is String:
+				out.append(_transform_nested(src, t, color))
+			else:
+				out.append([src[0], src[1], t * (src[2] as Transform2D), color * (src[3] as Color)])
+		return out
+
+	func _transform_nested(src: Array, t: Transform2D, color: Color):
+		if src[0] == "__clip__":
+			return ["__clip__", _transform_list(src[1], t, Color.WHITE), _transform_list(src[2], t, color)]
+		if src[0] == "__blend__":
+			return ["__blend__", src[1], _transform_list(src[2], t, color)]
+		if src.size() >= 4 and src[2] is Transform2D:
+			var copy: Array = src.duplicate()
+			copy[2] = t * (src[2] as Transform2D)
+			copy[3] = color * (src[3] as Color)
+			return copy
+		return src
+
+	func _transform_list(list: Array, t: Transform2D, color: Color) -> Array:
+		var out: Array = []
+		for src in list:
+			if src[0] is String:
+				out.append(_transform_nested(src, t, color))
+			else:
+				out.append([src[0], src[1], t * (src[2] as Transform2D), color * (src[3] as Color)])
+		return out
+
+	func refresh() -> void:
+		for w in owners:
+			var spr = w.get_ref()
+			if spr != null:
+				spr.queue_redraw()
+				if spr._cg_draw != null and is_instance_valid(spr._cg_draw):
+					spr._cg_draw.queue_redraw()
+
+class AnimateRenderTexture extends Shim:
+	var width := 1
+	var height := 1
+	var graphic = null
+	var _bitmaps := {}
+	var _currentBitmap = null
+	var _camera := AnimateCaptureCamera.new()
+	func hx_type_name() -> String: return "RenderTexture"
+	func init(w = 1, h = 1) -> void:
+		width = int(HxApi.num(w, 1))
+		height = int(HxApi.num(h, 1))
+		_camera.cmds = []
+	func drawToCamera(callback = null) -> void:
+		HxApi.call_any(callback, [_camera, AnimateMatrixShim.new()])
+	func render() -> void:
+		var captured := AnimateCapturedFrame.new()
+		captured.cmds = _camera.cmds.duplicate()
+		var bitmap := {"__texture": {"dispose": dispose}, "dispose": dispose}
+		_currentBitmap = bitmap
+		graphic = {"bitmap": bitmap, "imageFrame": {"frame": captured}}
+	func dispose() -> void:
+		pass
+	func destroy() -> void:
+		graphic = null
+		_camera.cmds = []
+
+class IntToolsShim extends Shim:
+	func hx_type_name() -> String: return "IntTools"
+	func clamp(value = 0, minimum = 0, maximum = 0) -> int:
+		var v := int(HxApi.num(value))
+		var lo := int(HxApi.num(minimum))
+		var hi := int(HxApi.num(maximum))
+		return lo if v < lo else (hi if v > hi else v)
+
 class SymbolShim extends Shim:
 	var name := ""
 	var timeline: TimelineShim
+	var _replacement_timeline = null
 	func hx_type_name() -> String: return "SymbolItem"
+	func hx_get_timeline():
+		return _replacement_timeline if _replacement_timeline != null else timeline
+	func hx_set_timeline(v) -> void:
+		var layers = null
+		var length := 0
+		if v is AnimateNewTimeline:
+			layers = v.compile()
+			length = int(v.frameCount)
+		elif v is TimelineShim:
+			layers = v.layers_src
+			length = AnimateAtlas.timeline_length(v.layers_src)
+		else:
+			HxBridge.warn("cannot set 'SymbolItem.timeline' to this value")
+			return
+		var at: AnimateAtlas = timeline.atlas if timeline != null else null
+		if at == null: return
+		var spr := timeline.owner_spr
+		if timeline.symbol_name != "":
+			at.symbols[timeline.symbol_name] = layers
+			at.symbol_lengths[timeline.symbol_name] = length
+		else:
+			at.main_layers = layers
+		_replacement_timeline = v
+		if v is AnimateNewTimeline and spr != null and is_instance_valid(spr):
+			for l in layers:
+				for fr in l.get("FR", []):
+					for el in fr.get("E", []):
+						if el.has("__animate_instance"):
+							el["__animate_instance"].bind_owner(spr)
+		if spr != null and is_instance_valid(spr):
+			spr.mark_atlas_dirty()
 
 class TimelineShim extends Shim:
 	var layers_src: Array = []
@@ -2562,13 +2838,35 @@ class TimelineShim extends Shim:
 	func hx_type_name() -> String: return "Timeline"
 	func hx_get_parent(): return null
 	func hx_get_name() -> String: return symbol_name
-	func hx_get_frameCount() -> int: return 1
+	func hx_get_frameCount() -> int: return AnimateAtlas.timeline_length(layers_src)
 	func hx_get_currentFrame() -> int: return _cur_frame
 	func hx_set_currentFrame(v) -> void: _cur_frame = int(HxApi.num(v))
+	func draw(camera = null, matrix = null, _transform = null, _blend = null, _aa = null, _shader = null) -> void:
+		if camera is AnimateCaptureCamera and atlas != null:
+			var t := Transform2D.IDENTITY
+			if matrix is AnimateMatrixShim: t = matrix.to_transform()
+			atlas.render_timeline(layers_src, _cur_frame, t, Color.WHITE, camera.cmds)
 	func hx_get__bounds():
 		if _bounds_obj == null: _bounds_obj = HxShims.QuietShim.new("FlxRect").with({"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0})
 		return _bounds_obj
-	func getWholeBounds(_m = null, _r = null): return hx_get__bounds()
+	func getWholeBounds(_m = null, r = null, _matrix = null, _filters = null):
+		var rect = r if r != null else hx_get__bounds()
+		var bounds := Rect2()
+		var first := true
+		if atlas != null:
+			for i in AnimateAtlas.timeline_length(layers_src):
+				var cm: Array = []
+				atlas.render_timeline(layers_src, i, Transform2D.IDENTITY, Color.WHITE, cm)
+				if cm.is_empty(): continue
+				var b := AnimateAtlas.cmds_bounds(cm)
+				if b.size.x <= 0.0 and b.size.y <= 0.0: continue
+				bounds = b if first else bounds.merge(b)
+				first = false
+		HxApi.write_any(rect, "x", bounds.position.x)
+		HxApi.write_any(rect, "y", bounds.position.y)
+		HxApi.write_any(rect, "width", bounds.size.x)
+		HxApi.write_any(rect, "height", bounds.size.y)
+		return rect
 	func _wrap_layer(l: Dictionary) -> LayerShim:
 		var ls := LayerShim.new()
 		ls.layer = l

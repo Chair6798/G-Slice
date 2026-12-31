@@ -16,6 +16,11 @@ var _stall := 0.0
 var path := ""
 
 static func available() -> bool:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null:
+		var startup := tree.root.get_node_or_null("VLCStartup")
+		if startup != null and startup.pending:
+			startup.ensure_loaded()
 	return ClassDB.class_exists("VLCMediaPlayer") and ClassDB.class_exists("VLCMedia")
 
 ## Resolves Paths.videos()-style keys ("videos/foo", "foo", a res:// path or a mod file) to a playable file.

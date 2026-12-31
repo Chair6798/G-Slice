@@ -173,6 +173,8 @@ func _ready() -> void:
 
 	# Initialize core items + HScript mod preferences environment
 	_build_core_options()
+	if not Save.is_pc():
+		opt_items = opt_items.filter(func(it: Dictionary) -> bool: return str(it.get("id", "")) != "controls")
 	_build_core_prefs()
 	_init_hx_environment()
 	_rebuild_mod_pref_display_list()
@@ -473,6 +475,11 @@ func _build_core_options() -> void:
 			"id": "mod_preferences",
 			"label": "MOD SETTINGS",
 			"desc": "Configure settings registered by enabled mods.",
+		},
+		{
+			"id": "controls",
+			"label": "CONTROLS",
+			"desc": "Rebind keyboard keys for notes, menus, pause, and volume.",
 		},
 		{
 			"id": "coolhud",
@@ -1385,6 +1392,11 @@ func _activate_option(index: int) -> void:
 	if id == "mod_preferences":
 		GlobalAudio.sfx("confirmMenu", 0.5)
 		switch_page("mod_preferences")
+		return
+	if id == "controls":
+		input_locked = true
+		GlobalAudio.sfx("confirmMenu", 0.6)
+		Transition.switch_state("res://scripts/ui/ControlsState.gd")
 		return
 	if id == "coolhud":
 		input_locked = true

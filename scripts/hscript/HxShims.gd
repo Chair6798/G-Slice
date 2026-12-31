@@ -82,6 +82,10 @@ static func install() -> void:
 	G.register_global("FlxBarFillDirection", QuietShim.new("FlxBarFillDirection").with({"LEFT_TO_RIGHT": 0, "RIGHT_TO_LEFT": 1, "TOP_TO_BOTTOM": 2, "BOTTOM_TO_TOP": 3, "HORIZONTAL_INSIDE_OUT": 4, "HORIZONTAL_OUTSIDE_IN": 5, "VERTICAL_INSIDE_OUT": 6, "VERTICAL_OUTSIDE_IN": 7}))
 	G.register_global("DataAssets", DataAssetsShim.new())
 	G.register_global("LevelRegistry", LevelRegistryShim.new())
+	G.register_global("LevelProp", LevelPropStatics.new())
+	G.register_global("PlayerRegistry", PlayerRegistryShim.new())
+	G.register_global("SortUtil", SortUtilShim.new())
+	G.register_global("LoadingState", LoadingStateShim.new())
 	G.register_global("FunkinAction", FunkinActionShim.new())
 	G.register_class("List", func(_a): return HxListShim.new())
 	G.register_class("FlxObject", func(a): return FlxObjectShim.make(a))
@@ -90,9 +94,21 @@ static func install() -> void:
 	G.register_class("FlxTypeText", func(a): return TypeTextShim.make_type_text(a))
 	G.register_class("IntervalShake", func(_a): return IntervalShakeShim.new())
 	G.register_class("PreferencesMenu", func(_a): return PreferencesMenuShim.new(null))
-	for anim_cls in ["Timeline", "Layer", "Frame", "AtlasInstance", "FlxMatrix", "RenderTexture"]:
-		var ac: String = anim_cls
-		G.register_class(ac, func(_a): return QuietShim.new(ac).with({"layers": [], "frames": [], "frameIndices": [], "elements": [], "_bitmaps": [], "duration": 1, "frameCount": 1, "currentFrame": 0, "visible": true, "matrix": null, "_bounds": FlxRectClass.make(0, 0, 1, 1)}))
+	G.register_class("Timeline", func(a):
+		var t := HxApi.AnimateNewTimeline.new()
+		if a.size() > 1: t.parent = a[1]
+		if a.size() > 2 and a[2] != null: t.name = str(a[2])
+		t._bounds = HxShims.FlxRectClass.make(0, 0, 0, 0)
+		return t)
+	G.register_class("Layer", func(_a): return HxApi.AnimateNewLayer.new())
+	G.register_class("Frame", func(_a): return HxApi.AnimateNewFrame.new())
+	G.register_class("AtlasInstance", func(_a): return HxApi.AnimateNewInstance.new())
+	G.register_class("FlxMatrix", func(a): return HxApi.AnimateMatrixShim.from_args(a))
+	G.register_class("RenderTexture", func(a):
+		var rt := HxApi.AnimateRenderTexture.new()
+		rt.init(HxApi.arg(a, 0, 1), HxApi.arg(a, 1, 1))
+		return rt)
+	G.register_global("IntTools", HxApi.IntToolsShim.new())
 	G.register_global("SongRegistry", SongRegistryShim.new())
 	G.register_global("StageRegistry", StageRegistryShim.new())
 	G.register_class("FlxPoint", func(a): return VecShim.local(HxApi.arg(a, 0), HxApi.arg(a, 1)))
@@ -1178,6 +1194,11 @@ class SoundObj extends Shim:
 # ------------------------------------------------------------------ timers / sequences / flicker
 class FlxTimerStatics extends Shim:
 	func hx_type_name() -> String: return "FlxTimer"
+	var _gm = null
+	func hx_get_globalManager():
+		if _gm == null:
+			_gm = QuietShim.new("FlxTimerManager").with({"clear": func(): HxApi.FlxTimerShim.clear_all()})
+		return _gm
 	func wait(time = 1.0, cb = null):
 		var t := HxApi.FlxTimerShim.new()
 		return t.start(time, func(_t): HxApi.call_any(cb, []), 1)
@@ -1375,7 +1396,20 @@ class FlxSortShim extends Shim:
 		return 0
 
 class PlaylistShim extends Shim:
+	## PlayStatePlaylist statics written by menus / mod scripts (StoryMenuState.selectLevel, X-PANSION bonus week).
+	## `full` keeps the playlist as it was assigned; scripts shift() the current song off playlistSongIds.
+	static var stored := {}
+	static var full: Array = []
 	func hx_type_name() -> String: return "PlayStatePlaylist"
+	func hx_set_playlistSongIds(v) -> void:
+		var a: Array = (v as Array).duplicate() if v is Array else []
+		stored["playlistSongIds"] = a
+		full = a.duplicate()
+	func hx_set_isStoryMode(v) -> void: stored["isStoryMode"] = bool(v)
+	func hx_set_campaignId(v) -> void: stored["campaignId"] = str(v) if v != null else ""
+	func hx_set_campaignTitle(v) -> void: stored["campaignTitle"] = str(v) if v != null else ""
+	func hx_set_campaignDifficulty(v) -> void: stored["campaignDifficulty"] = str(v) if v != null else "normal"
+	func hx_set_campaignScore(v) -> void: stored["campaignScore"] = int(HxApi.num(v))
 	func hx_get_isStoryMode() -> bool:
 		var p := HxShims.ps()
 		return p != null and bool(p.params.get("story", false))
@@ -1390,7 +1424,11 @@ class PlaylistShim extends Shim:
 		return p.difficulty if p else "normal"
 	func hx_get_playlistSongIds() -> Array:
 		var p := HxShims.ps()
-		return p.params.get("playlist", []) if p else []
+		if p: return p.params.get("playlist", [])
+		if stored.has("playlistSongIds"): return stored["playlistSongIds"]
+		return []
+	func hx_get_campaignTitle() -> String:
+		return str(stored.get("campaignTitle", ""))
 
 class PreferencesShim extends Shim:
 	func hx_type_name() -> String: return "Preferences"
@@ -1948,7 +1986,12 @@ class QuietShim extends Shim:
 	func hx_type_name() -> String: return tname
 	func hx_get_any(n: String): return props.get(n, null)
 	func hx_set_any(n: String, v) -> void: props[n] = v
-	func hx_call_any(_n: String, _a: Array): return null
+	func hx_call_any(n: String, a: Array):
+		var v = props.get(n, null)
+		if v is Callable and (v as Callable).is_valid():
+			var c := v as Callable
+			return c.callv(a.slice(0, mini(a.size(), c.get_argument_count())))
+		return null
 	func with(p: Dictionary) -> QuietShim:
 		props = p
 		return self
@@ -1979,7 +2022,8 @@ class SongShim extends Shim:
 		var notes: Array = []
 		for n in chart.notes[d]:
 			notes.append({"time": n.time, "data": n.data, "length": n.length, "kind": n.kind})
-		return {"notes": notes, "difficulty": d, "variation": v}
+		var md = song.get_metadata(v)
+		return {"notes": notes, "difficulty": d, "variation": v, "songName": md.song_name if md else song.get_song_name()}
 	func listDifficulties(_v = null, _a = null, _b = null) -> Array: return []
 	func hx_call_any(_n: String, _a: Array): return null
 
@@ -2227,6 +2271,8 @@ class TouchUtilShim extends Shim:
 			var fsz: Vector2 = fs.frame_size()
 			if fsz == Vector2.ZERO: fsz = Vector2(40.0, 40.0)
 			var origin := -fsz * 0.5 if fs.centered else Vector2.ZERO
+			if fs.has_meta("hx_story_script"):
+				origin -= fs.offset + fs.get_anim_offsets()
 			var p0: Vector2 = xf * origin
 			var p1: Vector2 = xf * (origin + fsz)
 			var r := Rect2(p0, p1 - p0).abs()
@@ -2357,6 +2403,7 @@ class TouchUtilShim extends Shim:
 					return true
 			return false
 		return false
+	## TouchUtil.pressAction: true on the release frame while the touch is over the object.
 	func pressAction(obj = null, cam = null, _prec = false) -> bool:
 		if obj is Array:
 			var hit := false
@@ -2367,9 +2414,16 @@ class TouchUtilShim extends Shim:
 		var n := HxShims.node_of(obj)
 		if n != null and is_instance_valid(n):
 			_register_target(n, _node_screen_rect(n))
-		if just_pressed_touches.is_empty():
+		if just_released_touches.is_empty():
 			return false
-		return overlapsComplex(obj, cam)
+		if obj == null:
+			return true
+		if n == null or not is_instance_valid(n): return false
+		var r := _node_screen_rect(n)
+		for p in just_released_touches.values():
+			if r.has_point(p):
+				return true
+		return false
 	func hx_call_any(_n: String, _a: Array): return false
 
 class GRhythmUtilShim extends Shim:
@@ -2592,6 +2646,12 @@ class PlayerSettingsShim extends Shim:
 			"ACCEPT": Input.is_action_just_pressed("ui_accept"),
 			"BACK": Input.is_action_just_pressed("ui_cancel"),
 			"active": true,
+			"getDialogueNameFromToken": func(t = "", _s = false):
+				var tok := str(t).to_upper()
+				if tok == "FREEPLAY_LEFT": return "Q"
+				if tok == "FREEPLAY_RIGHT": return "E"
+				if tok == "BACK": return "ESC"
+				return "ENTER",
 		})
 		return QuietShim.new("PlayerSettings").with({"controls": ctrl})
 
@@ -2698,7 +2758,7 @@ class VideoBitmapShim extends Shim:
 		return 0.0
 	func hx_set_time(v) -> void:
 		if owner != null and owner._vlc and is_instance_valid(owner._vlc) and owner._vlc.has_method("set_time"):
-			owner._vlc.call("set_time", int(maxf(0.0, HxApi.num(v, 0.0))))
+			owner._vlc.call("set_time", int(maxf(0.0, HxApi.num(v, 0.0))), false)
 	func hx_get_bitmapData():
 		var sz: Vector2i = owner._video_size if owner != null else Vector2i(1280, 720)
 		return QuietShim.new("BitmapData").with({"width": sz.x, "height": sz.y})
@@ -2730,7 +2790,7 @@ class _VideoTicker extends Node:
 			var sz := Vector2i(int(tex.get_size().x), int(tex.get_size().y))
 			if tex != _last_tex or (sz.x > 0 and sz.y > 0 and sz != _last_sz):
 				_last_tex = tex
-				if sz.x > 0 and sz.y > 0:
+				if sz.x > 1 and sz.y > 1:
 					_last_sz = sz
 					video_shim._video_size = sz
 					video_shim.spr.load_texture(tex)
@@ -2739,6 +2799,8 @@ class _VideoTicker extends Node:
 						video_shim._on_format.dispatch([])
 			if video_shim._is_playing:
 				video_shim.spr.queue_redraw()
+		if video_shim._want_paused and vlc.has_method("get_state") and int(vlc.call("get_state")) == 3:
+			video_shim._pause_vlc()
 		if video_shim._is_playing:
 			var t := float(vlc.call("get_time")) if vlc.has_method("get_time") else -1.0
 			var length := float(vlc.call("get_length")) if vlc.has_method("get_length") else -1.0
@@ -2759,8 +2821,11 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 	static func set_all_paused(p: bool) -> void:
 		for v in active_videos:
 			if v._vlc and is_instance_valid(v._vlc):
-				if p: v._vlc.call("pause")
-				else: v._vlc.call("play")
+				if p:
+					v._pause_vlc()
+				elif v._is_playing and not v._want_paused:
+					# Script-paused videos (play(); pause(); until an event resumes them) stay paused.
+					v._vlc.call("play")
 	static func clear_all() -> void:
 		for v in active_videos.duplicate():
 			v.destroy()
@@ -2776,6 +2841,7 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 	var _format_dispatched := false
 	var _end_dispatched := false
 	var _video_size := Vector2i(1280, 720)
+	var _want_paused := false   # script asked for pause; re-applied once playback actually starts
 	var _bitmap: VideoBitmapShim = null
 	static func make(args: Array) -> FunkinVideoSpriteShim:
 		var s := FunkinSprite.new()
@@ -2840,6 +2906,7 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 						_on_error.dispatch([]))
 		return _vlc != null
 	func play() -> bool:
+		_want_paused = false
 		_manual_stop = false
 		_end_dispatched = false
 		if _vlc and is_instance_valid(_vlc):
@@ -2849,7 +2916,7 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 			var tex = _vlc.call("get_texture") if _vlc.has_method("get_texture") else (_vlc.call("get_video_texture") if _vlc.has_method("get_video_texture") else null)
 			if tex != null and spr != null and is_instance_valid(spr):
 				var sz := Vector2i(int(tex.get_size().x), int(tex.get_size().y))
-				if sz.x > 0 and sz.y > 0:
+				if sz.x > 1 and sz.y > 1:
 					_video_size = sz
 					spr.load_texture(tex)
 					if not _format_dispatched:
@@ -2857,9 +2924,24 @@ class FunkinVideoSpriteShim extends HxApi.SpriteShim:
 						_on_format.dispatch([])
 		return _vlc != null
 	func resume() -> void: play()
+	## godot-vlc pause() toggles, and a pause issued before playback has started (state opening/stopped)
+	## is lost, so the media then plays to its end (QT Rewired obliterated erect: the ending video ran
+	## hidden from song start and its onEndReached played KB's tsundere ending animation mid-song).
+	## Pause only while actually playing; otherwise remember it and let the ticker pause once playing.
+	func _pause_vlc() -> void:
+		if _vlc == null or not is_instance_valid(_vlc):
+			return
+		var st := int(_vlc.call("get_state")) if _vlc.has_method("get_state") else -1
+		if st == 3 or (st < 0 and _vlc.has_method("is_playing") and bool(_vlc.call("is_playing"))):
+			if _vlc.has_method("set_pause"):
+				_vlc.call("set_pause", true)
+			elif _vlc.has_method("pause"):
+				_vlc.call("pause")
+
 	func pause() -> void:
+		_want_paused = true
 		_is_playing = false
-		if _vlc and is_instance_valid(_vlc) and _vlc.has_method("pause"): _vlc.call("pause")
+		_pause_vlc()
 	func stop() -> void:
 		_manual_stop = true
 		_is_playing = false
@@ -3228,7 +3310,8 @@ class DataAssetsShim extends Shim:
 		var seen := {}
 		var out: Array = []
 		var prefix := "data/" + sub + "/" if sub != "" else "data/"
-		var res_prefix := "res://assets/" + prefix
+		# Mod files are indexed under their asset library (res://assets/preload/data/... for mod data/).
+		var res_prefix := Paths.data("") + (sub + "/" if sub != "" else "")
 		for rel in Paths._mod_files.keys():
 			var s := str(rel)
 			if s.begins_with(res_prefix) and s.ends_with(".json"):
@@ -3258,7 +3341,7 @@ class LevelRegistryShim extends Shim:
 		for id in DataAssetsShim.new().listDataFilesInPath("levels"):
 			if not out.has(id): out.append(id)
 		return out
-	func fetchEntry(id = ""): return QuietShim.new("Level").with({"id": str(id)})
+	func fetchEntry(id = ""): return HxShims.level_for(str(id))
 
 class FunkinActionShim extends Shim:
 	func hx_type_name() -> String: return "FunkinAction"
@@ -3812,3 +3895,377 @@ class SparrowAtlasShim extends Shim:
 	func hx_type_name() -> String: return "FlxAtlasFrames"
 	func hx_get_frames() -> Array: return _frames
 	func hx_get_parent(): return self
+
+# ------------------------------------------------------------------ Story Menu mod support (scripted Levels, X-PANSION bonus week)
+## funkin.ui.story.Level base behaviour for ScriptedLevel hosts (super.getTitle(), super.buildProps()...).
+class LevelHost extends Shim:
+	var id := ""
+	var inst = null
+	func hx_type_name() -> String: return "Level"
+	func hx_bind_script(i) -> void: inst = i
+	func hx_super_new(a: Array) -> void:
+		if a.size() > 0 and a[0] != null: id = str(a[0])
+	func _data() -> Dictionary: return LevelData.fetch(id)
+	func hx_get_id() -> String: return id
+	func hx_get__data() -> Dictionary: return _data()
+	func getSongs() -> Array:
+		var s = _data().get("songs", [])
+		return (s as Array).duplicate() if s is Array else []
+	func getTitle() -> String: return str(_data().get("name", "Unknown"))
+	func getCapsuleTitle():
+		var c = _data().get("capsule", null)
+		if c is Dictionary and c.has("name"): return c["name"]
+		return null
+	func getCapsuleTitleOffsets() -> Array:
+		var c = _data().get("capsule", null)
+		if c is Dictionary and c.get("offsets", null) is Array: return c["offsets"]
+		return [0.0, 0.0]
+	func getSongDisplayNames(difficulty = "normal") -> Array:
+		var out: Array = []
+		for sid in getSongs():
+			var song := SongRegistry.fetch(str(sid))
+			out.append(song.get_song_name() if song else "Unknown")
+		return out
+	func isVisible() -> bool: return bool(_data().get("visible", true))
+	func isUnlocked() -> bool: return true
+	func getBackgroundColor(): return str(_data().get("background", "#F9CF51"))
+	func buildProps(existing = null) -> Array:
+		if existing is Array and not (existing as Array).is_empty():
+			return existing
+		var out: Array = []
+		var props = _data().get("props", [])
+		if props is Array:
+			for i in (props as Array).size():
+				var pd = props[i]
+				if not (pd is Dictionary): continue
+				var lp = LevelPropClass.build(pd)
+				if lp == null: continue
+				var off: Array = pd.get("offsets", [0, 0]) if pd.get("offsets", null) is Array else [0, 0]
+				lp.hx_set_x(HxApi.num(off[0]) + float(HxApi.tree().root.get_visible_rect().size.x) * 0.25 * i)
+				out.append(lp)
+		return out
+	func hx_get_any(_k: String): return null
+
+## Calls a Level method: the script override when the ScriptedLevel defines it, else the base Level.
+static func level_call(level, method: String, args: Array = []):
+	if level == null: return null
+	if level is HxInterp.HxInstance:
+		if level.has_method_hx(method):
+			return level.call_hx(method, args)
+		if level.host != null and level.host.has_method(method):
+			return level.host.callv(method, args)
+		return null
+	if level is Shim and level.has_method(method):
+		return level.callv(method, args)
+	return null
+
+static var _level_cache := {}
+## LevelRegistry.fetchEntry(id): the ScriptedLevel instance when a mod script defines one for this id, else a base Level.
+static func level_for(id: String):
+	HxBridge.load_all()
+	if _level_cache.has(id):
+		return _level_cache[id]
+	var lvl = null
+	var entry = HxBridge.scripts.get("level", {}).get(id, null)
+	if entry != null:
+		var host := LevelHost.new()
+		host.id = id
+		lvl = HxBridge.create_instance(entry, host, entry.get("ctor_args", []))
+		if lvl != null and host.id == "": host.id = id
+	if lvl == null:
+		lvl = LevelHost.new()
+		lvl.id = id
+	_level_cache[id] = lvl
+	return lvl
+
+## funkin.ui.story.LevelProp (story menu character props) as a sprite shim carrying propData.
+class LevelPropClass extends Shim:
+	func hx_type_name() -> String: return "LevelProp"
+	static func build(pd = null):
+		if not (pd is Dictionary): return null
+		var d: Dictionary = pd
+		var s := FunkinSprite.new()
+		HxApi.track_node(s)
+		var ap := str(d.get("assetPath", ""))
+		var anims = d.get("animations", [])
+		if anims is Array and not (anims as Array).is_empty() and Paths.exists(Paths.image(ap, ".xml")):
+			s.load_sparrow(ap)
+		else:
+			s.load_image(Paths.image(ap))
+		if anims is Array:
+			for a in anims:
+				if not (a is Dictionary): continue
+				var ao = a.get("offsets", [0, 0])
+				if not (ao is Array) or (ao as Array).size() < 2: ao = [0, 0]
+				s.add_by_prefix(str(a.get("name", "")), str(a.get("prefix", "")), HxApi.num(a.get("frameRate", 24), 24), bool(a.get("looped", false)), a.get("frameIndices", []) if a.get("frameIndices", null) is Array else [], Vector2(HxApi.num(ao[0]), HxApi.num(ao[1])))
+		var start := str(d.get("startingAnimation", "")) if d.get("startingAnimation", null) != null else ""
+		if start != "" and s.anims.has(start): s.play(start)
+		elif s.anims.has("danceLeft"):
+			s.play("danceLeft")
+			s.anim_paused = true
+		elif s.anims.has("idle"):
+			s.play("idle")
+			s.anim_paused = true
+		var sc := HxApi.num(d.get("scale", 1.0), 1.0) * (6.0 if bool(d.get("isPixel", false)) else 1.0)
+		s.scale = Vector2(sc, sc)
+		s.flip_x = bool(d.get("flipX", false))
+		if d.get("alpha", null) != null: s.modulate.a = HxApi.num(d.get("alpha"), 1.0)
+		var off = d.get("offsets", [0, 0])
+		if off is Array and (off as Array).size() >= 2:
+			s.world_pos = Vector2(HxApi.num(off[0]), HxApi.num(off[1]))
+		s.set_meta("hx_prop_data", d)
+		s.set_meta("hx_level_prop", true)
+		var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(s)
+		s.set_meta("hx_shim", sh)
+		return sh
+
+## LevelProp statics: LevelProp.build(propData).
+class LevelPropStatics extends Shim:
+	func hx_type_name() -> String: return "LevelProp"
+	func build(pd = null): return LevelPropClass.build(pd)
+
+## StoryMenuState.levelProps: group of LevelProp shims.
+class LevelPropsGroupShim extends Shim:
+	var members: Array = []
+	func hx_type_name() -> String: return "FlxTypedGroup"
+	func hx_get_members() -> Array: return members
+	func hx_get_length() -> int: return members.size()
+	func hx_get_any(_k: String): return null
+
+## StoryMenuState.levelTitles.members[i]: LevelTitle (group) with .title sprite and .level.
+class LevelTitleShim extends Shim:
+	var node: Node = null
+	var menu: Node = null
+	var index := 0
+	func hx_type_name() -> String: return "LevelTitle"
+	func _ok() -> bool: return node != null and is_instance_valid(node)
+	func hx_get_title():
+		if not _ok(): return null
+		return HxApi.SpriteShim.wrap(node)
+	func hx_get_level():
+		if menu == null or not is_instance_valid(menu) or index >= menu.levels.size(): return null
+		return HxShims.level_for(str(menu.levels[index]))
+	func hx_get_x() -> float: return (node as Node2D).position.x if _ok() else 0.0
+	func hx_get_y() -> float: return (node as Node2D).position.y if _ok() else 0.0
+	func hx_get_alpha() -> float: return (node as CanvasItem).modulate.a if _ok() else 1.0
+	func hx_set_alpha(v) -> void:
+		if _ok(): (node as CanvasItem).modulate.a = HxApi.num(v, 1.0)
+	func hx_get_visible() -> bool: return (node as CanvasItem).visible if _ok() else false
+	func hx_get_width() -> float: return (node as FunkinSprite).get_size().x if _ok() else 0.0
+	func hx_get_height() -> float: return (node as FunkinSprite).get_size().y if _ok() else 0.0
+	func hx_get_offset():
+		if not _ok(): return HxShims.VecShim.local()
+		return HxApi.SpriteShim.wrap(node).hx_get_offset()
+	func hx_get_scale():
+		if not _ok(): return HxShims.VecShim.local(1, 1)
+		return HxApi.SpriteShim.wrap(node).hx_get_scale()
+	func hx_get_any(_k: String): return null
+	func hx_set_any(_k: String, _v) -> void: pass
+
+class LevelTitlesGroupShim extends Shim:
+	var menu: Node = null
+	func hx_type_name() -> String: return "FlxTypedGroup"
+	func hx_get_members() -> Array:
+		var out: Array = []
+		if menu == null or not is_instance_valid(menu): return out
+		for i in menu.title_sprites.size():
+			var t = menu.title_sprites[i]
+			var sh := LevelTitleShim.new()
+			sh.node = t
+			sh.menu = menu
+			sh.index = i
+			out.append(sh)
+		return out
+	func hx_get_length() -> int: return menu.title_sprites.size() if menu and is_instance_valid(menu) else 0
+
+## StoryMenuState.levelBackground (ColorRect): FlxSprite.color.
+class LevelBgShim extends Shim:
+	var node: ColorRect = null
+	func hx_type_name() -> String: return "FlxSprite"
+	func _ok() -> bool: return node != null and is_instance_valid(node)
+	func hx_get_color() -> int:
+		if not _ok(): return 0xFFFFFFFF
+		var c := node.color
+		return 0xFF000000 | (c.r8 << 16) | (c.g8 << 8) | c.b8
+	func hx_set_color(v) -> void:
+		if _ok(): node.color = HxApi.color_from(v)
+	func hx_get_alpha() -> float: return node.modulate.a if _ok() else 1.0
+	func hx_set_alpha(v) -> void:
+		if _ok(): node.modulate.a = HxApi.num(v, 1.0)
+	func hx_get_x() -> float: return node.position.x if _ok() else 0.0
+	func hx_get_y() -> float: return node.position.y if _ok() else 0.0
+	func hx_get_any(_k: String): return null
+	func hx_set_any(_k: String, _v) -> void: pass
+
+## Story menu controls as seen by mod scripts (FREEPLAY_LEFT / FREEPLAY_RIGHT = Q / E, like V-Slice defaults).
+class StoryControlsShim extends Shim:
+	func hx_type_name() -> String: return "Controls"
+	## Just-pressed Q / E, recorded from key events by StoryMenuState (menus do not feed FlxKeys).
+	static var edge := {}
+	static func notify_key(keycode: int, pressed: bool, echo: bool) -> void:
+		if pressed and not echo and (keycode == KEY_Q or keycode == KEY_E):
+			edge[keycode] = Time.get_ticks_msec()
+	func _jp(k: Key) -> bool:
+		if not edge.has(k): return false
+		return true
+	func hx_get_FREEPLAY_LEFT() -> bool: return _jp(KEY_Q)
+	func hx_get_FREEPLAY_RIGHT() -> bool:
+		return _jp(KEY_E)
+	func hx_get_ACCEPT_P() -> bool: return Input.is_action_just_pressed("accept")
+	func hx_get_ACCEPT() -> bool: return hx_get_ACCEPT_P()
+	func hx_get_BACK_P() -> bool: return Input.is_action_just_pressed("back")
+	func hx_get_UI_LEFT_P() -> bool: return Input.is_action_just_pressed("menu_left")
+	func hx_get_UI_RIGHT_P() -> bool: return Input.is_action_just_pressed("menu_right")
+	func hx_get_UI_UP_P() -> bool: return Input.is_action_just_pressed("menu_up")
+	func hx_get_UI_DOWN_P() -> bool: return Input.is_action_just_pressed("menu_down")
+	func getDialogueNameFromToken(_t = "", _s = false) -> String: return "ENTER"
+	func getInputsFor(_c = null, _d = null) -> Array: return []
+	func hx_get_any(_n: String): return false
+
+## funkin.ui.story.StoryMenuState exposed to mod modules.
+class StoryMenuStateShim extends Shim:
+	var node: Node = null
+	var members: Array = []
+	var _titles := LevelTitlesGroupShim.new()
+	var _bg := LevelBgShim.new()
+	var _controls := StoryControlsShim.new()
+	func hx_type_name() -> String: return "StoryMenuState"
+	func hx_class_path() -> String: return "funkin.ui.story.StoryMenuState"
+	func _ok() -> bool: return node != null and is_instance_valid(node)
+	func hx_get_levelList() -> Array: return node.levels if _ok() else []
+	func hx_set_levelList(v) -> void:
+		if _ok() and v is Array: node.levels = v
+	func hx_get_currentLevelId() -> String:
+		if not _ok() or node.levels.is_empty(): return ""
+		return str(node.levels[node.cur_level])
+	func hx_get_currentLevel():
+		var id := hx_get_currentLevelId()
+		return HxShims.level_for(id) if id != "" else null
+	func hx_get_currentDifficultyId() -> String:
+		if not _ok(): return "normal"
+		return str(node.difficulties[node.cur_diff])
+	func hx_get_leftDifficultyArrow(): return _spr(node.arrow_left) if _ok() else null
+	func hx_get_rightDifficultyArrow(): return _spr(node.arrow_right) if _ok() else null
+	func hx_get_difficultySprite(): return _spr(node.diff_sprite) if _ok() else null
+	func hx_get_backButton(): return _spr(node.back_button) if _ok() and node.back_button else null
+	func _spr(n):
+		if n == null or not is_instance_valid(n): return null
+		var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(n)
+		# Menu sprites are placed with Node2D.position; expose that as FlxSprite.x/y.
+		(n as FunkinSprite).world_pos = (n as Node2D).position
+		return sh
+	func hx_get_levelTitles():
+		_titles.menu = node
+		return _titles
+	func hx_get_levelProps():
+		if not _ok(): return LevelPropsGroupShim.new()
+		return node.hx_level_props
+	func hx_get_levelBackground():
+		_bg.node = node.yellow if _ok() else null
+		return _bg
+	func hx_get_controls(): return _controls
+	func hx_get_selectedLevel() -> bool: return bool(node.input_locked) if _ok() else false
+	func hx_set_selectedLevel(v) -> void:
+		if _ok(): node.input_locked = bool(v)
+	func hx_get_exitingMenu() -> bool: return bool(node.hx_exiting) if _ok() else false
+	func hx_set_exitingMenu(v) -> void:
+		if _ok(): node.hx_exiting = bool(v)
+	func hx_get_stickerSubState(): return null
+	func hx_get_subState(): return null
+	func hx_get_highScore() -> int: return int(node.hx_high_score) if _ok() else 0
+	func hx_set_highScore(v) -> void:
+		if _ok(): node.hx_high_score = int(HxApi.num(v))
+	func hx_get_members() -> Array: return members
+	func hx_m_add(obj = null):
+		var u = HxShims.unwrap(obj)
+		var n: Node = u.node if u is GroupShim else HxShims.node_of(obj)
+		if n and _ok():
+			if n.get_parent(): n.get_parent().remove_child(n)
+			node.add_child(n)
+			if n is FunkinSprite:
+				(n as FunkinSprite).position = node._hx_menu_position(n as FunkinSprite)
+				n.set_meta("hx_story_script", true)
+			members.append(obj)
+			if not node.hx_added.has(n): node.hx_added.append(n)
+		return obj
+	func add(obj = null): return hx_m_add(obj)
+	func hx_m_remove(obj = null, _splice = false):
+		var u = HxShims.unwrap(obj)
+		var n: Node = u.node if u is GroupShim else HxShims.node_of(obj)
+		if n and n.get_parent(): n.get_parent().remove_child(n)
+		members.erase(obj)
+		return obj
+	func refresh() -> void: pass
+	func updateData() -> void: pass
+	func buildLevelTitles() -> void:
+		if _ok(): node.hx_rebuild_titles()
+	func changeLevel(change = 0) -> void:
+		if _ok(): node.hx_change_level_keep(int(HxApi.num(change)))
+	func repositionTitles() -> void: pass
+	func updateText() -> void:
+		if _ok(): node.hx_update_text()
+	func updateProps() -> void:
+		if _ok(): node.hx_update_props_scripted()
+	func hx_get_any(_k: String): return null
+	func hx_set_any(_k: String, _v) -> void: pass
+	func hx_call_any(_n: String, _a: Array): return null
+
+## funkin.data.story.level.LevelRegistry
+## (replaces the earlier stub below; kept registered name)
+
+## funkin.data.freeplay.player.PlayerRegistry
+class PlayerRegistryShim extends Shim:
+	func hx_type_name() -> String: return "PlayerRegistry"
+	func hx_get_instance(): return self
+	func fetchEntry(id = ""):
+		var pid := str(id)
+		var pj = Paths.json(Paths.data("players/" + pid + ".json"))
+		if not (pj is Dictionary): return null
+		var nm := str((pj as Dictionary).get("name", pid))
+		return QuietShim.new("PlayableCharacter").with({"id": pid, "name": nm, "getName": func(): return nm, "_data": pj})
+	func hasEntry(id = "") -> bool: return Paths.exists(Paths.data("players/" + str(id) + ".json"))
+
+## funkin.util.SortUtil
+class SortUtilShim extends Shim:
+	func hx_type_name() -> String: return "SortUtil"
+	func defaultsThenAlphabetically(defaults = null, a = "", b = "") -> int:
+		var d: Array = defaults if defaults is Array else []
+		var ia := d.find(a)
+		var ib := d.find(b)
+		if ia != -1 and ib != -1: return ia - ib
+		if ia != -1: return -1
+		if ib != -1: return 1
+		var sa := str(a)
+		var sb := str(b)
+		if sa < sb: return -1
+		if sa > sb: return 1
+		return 0
+
+## funkin.ui.transition.LoadingState.loadPlayState(params, shouldStopMusic)
+class LoadingStateShim extends Shim:
+	func hx_type_name() -> String: return "LoadingState"
+	func loadPlayState(params = null, _stop = false) -> void:
+		var p: Dictionary = params if params is Dictionary else {}
+		var song = p.get("targetSong", null)
+		var sid := ""
+		if song is HxShims.SongShim: sid = (song as HxShims.SongShim).id
+		elif song is String: sid = song
+		elif song != null: sid = str(HxApi.read_any(song, "id"))
+		if sid == "":
+			HxBridge.warn("LoadingState.loadPlayState: target song not found")
+			return
+		var pl: Array = PlaylistShim.full.duplicate()
+		if not pl.has(sid):
+			var rest = PlaylistShim.stored.get("playlistSongIds", [])
+			pl = [sid]
+			if rest is Array: pl.append_array(rest)
+		var diff := str(p.get("targetDifficulty", PlaylistShim.stored.get("campaignDifficulty", "normal")))
+		var vari := str(p.get("targetVariation", "default")) if p.get("targetVariation", null) != null else "default"
+		var story := bool(PlaylistShim.stored.get("isStoryMode", true))
+		var lid := str(PlaylistShim.stored.get("campaignId", ""))
+		var args := {"song": sid, "difficulty": diff, "variation": vari, "story": story, "playlist": pl,
+			"level_id": lid, "campaign_score": 0}
+		var ct = PlaylistShim.stored.get("campaignTitle", null)
+		if ct != null and str(ct) != "": args["level_name"] = str(ct)
+		print("[StoryMenu] LoadingState.loadPlayState song=%s variation=%s difficulty=%s playlist=%s level=%s" % [sid, vari, diff, str(pl), lid])
+		Transition.switch_state("res://scripts/play/PlayState.gd", args)

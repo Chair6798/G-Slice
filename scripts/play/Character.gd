@@ -20,6 +20,7 @@ var camera_focus_point := Vector2.ZERO
 var base_size := Vector2.ZERO
 var _ref_shift := Vector2.ZERO
 var hx_script = null            # HxInterp.HxInstance of the character's .hxc script (if any)
+var _hx_draw := -1
 var hx_created := false         # whether onCreate has been dispatched on hx_script
 var anim_locked := false        # playAnimation(..., ignoreOther = true) until the animation ends
 var can_play_other_anims := true # BaseCharacter.canPlayOtherAnims (false blocks engine sing/dance overrides)
@@ -53,6 +54,7 @@ func setup_character(id: String, type: String, load_script := true) -> bool:
 	anim_locked = false
 	hx_script = null
 	hx_created = false
+	_hx_draw = -1
 	_atlases.clear()
 	_atlas_by_dir.clear()
 	_atlas_dirty = false
@@ -171,7 +173,10 @@ func _atlas_has_label(atlas: AnimateAtlas, prefix: String, symbol: bool) -> bool
 	if atlas == null:
 		return false
 	if symbol:
-		return atlas.symbols.has(prefix)
+		# flixel-animate also adds an atlas's main timeline to its symbol library (FlxAnimateFrames).
+		# Nightmare Funkin tankmanPlayerNC "lookAtGuy" is the main timeline of tankman-mock; without this,
+		# the multi-atlas lookup replaced its 61 frames with an 8-frame symbol of the same name from tankman-runKiss.
+		return atlas.symbols.has(prefix) or (prefix != "" and prefix == atlas.main_name)
 	return atlas.labels.has(prefix) or atlas.symbols.has(prefix)
 
 ## MultiAnimateAtlasCharacter: label not found in the animation's own atlas -> search the other atlases
@@ -263,7 +268,9 @@ func character_origin() -> Vector2:
 	return Vector2(base_size.x / 2.0, base_size.y)
 
 func place_at(stage_char: Dictionary, feet_position: Vector2) -> void:
-	world_pos = feet_position - character_origin()
+	# V-Slice Stage.addCharacter -> BaseCharacter.setScale(): move x/y by the unscaled globalOffsets.
+	# Bopper.getScreenPosition() ALSO draws the sprite shifted by globalOffsets * scale (kept in offset).
+	world_pos = feet_position - character_origin() + global_offsets
 	original_position = world_pos
 	scroll_factor = stage_char.get("scroll", Vector2.ONE)
 	modulate.a = stage_char.get("alpha", 1.0)
@@ -273,8 +280,8 @@ func place_at(stage_char: Dictionary, feet_position: Vector2) -> void:
 func reset_camera_focus_point() -> void:
 	# V-Slice: Stage.addCharacter -> setScale() moves x/y by globalOffsets (data "offsets") BEFORE
 	# originalPosition is captured, so the focus point includes them (e.g. "none"/blank GF with
-	# offsets [-100,-500] centres the camera 500px higher). Our world_pos keeps them in offset.
-	camera_focus_point = original_position + global_offsets + base_size / 2.0 + (data["cameraOffsets"] as Vector2)
+	# offsets [-100,-500] centres the camera 500px higher).
+	camera_focus_point = original_position + base_size / 2.0 + (data["cameraOffsets"] as Vector2)
 
 func current_anim() -> String:
 	return cur_anim_name
@@ -518,9 +525,12 @@ func play_sing_animation(dir: int, miss := false, suffix := "") -> void:
 	hold_timer = 0.0
 	play(name, true)
 
+## BaseCharacter.playComboAnimation / playComboDropAnimation: playAnimation(name, true, true).
+## ignoreOther locks the character (canPlayOtherAnims = false) until the animation finishes, so the
+## beat dance cannot cut it off (Whitty X-PANSION nene-standing combo50 / combo200 / drop70).
 func play_special(name: String) -> void:
 	if anims.has(name):
-		play(name, true)
+		play_script_animation(name, true, true)
 
 ## On beat/step hit (Bopper.onStepHit with danceEvery in beats)
 func on_beat(beat: int) -> void:
@@ -541,6 +551,15 @@ func _bopper_dance(force: bool) -> void:
 		hx_script.call_hx("dance", [force])
 	else:
 		dance(force)
+
+func _process(delta: float) -> void:
+	super._process(delta)
+	if hx_script == null or not hx_created:
+		return
+	if _hx_draw == -1:
+		_hx_draw = 1 if HxInterp.find_method(hx_script.cls, "draw") != null else 0
+	if _hx_draw == 1 and is_visible_in_tree():
+		hx_script.call_hx("draw")
 
 func update_character(delta: float, step_length_ms: float, holding := false) -> void:
 	# "-hold" follow-up animations (V-Slice ANIMATION_HOLD_SUFFIX)

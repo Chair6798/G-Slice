@@ -57,6 +57,9 @@ func switch_state(state_script: String, params := {}, fade := true) -> void:
 		SparrowAtlas.flush_unused()
 		AnimateAtlas.flush_unused()
 		Paths.flush_unused()
+	# Direct launches also initialize video before entering a menu or song.
+	if state_script != "res://scripts/ui/BootState.gd" and VLCStartup.pending:
+		VLCStartup.ensure_loaded()
 	current_script = state_script
 	current_params = params
 	var scr: Script = load(state_script)

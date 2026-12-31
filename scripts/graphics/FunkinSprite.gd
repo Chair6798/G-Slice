@@ -69,6 +69,29 @@ var _cg_draw: Node2D = null
 var _clip_root: Node2D = null       # allocated lazily only for frames with AnimateAtlas clipping masks
 var _clip_vp: SubViewport = null    # allocated lazily only when a clipped frame ALSO uses _cg (CanvasGroup)
 var _clip_vp_origin := Vector2.ZERO
+var _clip_mask_vp: SubViewport = null   # mask-only render used to clip inside _clip_vp (clip_children is broken there)
+var _clip_mask_draw: Node2D = null
+var _clip_mask_cmds: Array = []
+var _clip_mask_base := Transform2D.IDENTITY
+var _clip_manual := false
+
+class _MaskDraw extends Node2D:
+	var cmds: Array = []
+	var base_xf := Transform2D.IDENTITY
+	func _draw() -> void:
+		if cmds.is_empty():
+			return
+		FunkinSprite._draw_mask_cmds(self, cmds, base_xf)
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+
+const _CLIP_MASK_SHADER := """shader_type canvas_item;
+uniform sampler2D mask_tex : filter_nearest;
+void fragment() {
+	float m = texture(mask_tex, FRAGCOORD.xy / vec2(textureSize(mask_tex, 0))).a;
+	COLOR.a *= m;
+}
+"""
+static var _clip_mask_shader: Shader = null
 var _clip_self_mod := Color.WHITE
 
 class _ClipLayer extends Node2D:
@@ -76,6 +99,7 @@ class _ClipLayer extends Node2D:
 	var base_xf := Transform2D.IDENTITY
 	var mod := Color.WHITE
 	var mask_mode := false
+	var skip_mask_draw := false   # clip viewport: mask is rendered into _clip_mask_vp instead
 	var tex_ov: Texture2D = null
 	var use_rect_clip := false
 	var rect_clip := Rect2()
@@ -84,6 +108,8 @@ class _ClipLayer extends Node2D:
 		if cmds.is_empty():
 			return
 		if mask_mode:
+			if skip_mask_draw:
+				return
 			FunkinSprite._draw_mask_cmds(self, cmds, base_xf)
 		elif tex_ov != null:
 			FunkinSprite._draw_tex_override_cmds(self, cmds, base_xf, mod, tex_ov)
@@ -109,7 +135,15 @@ func is_composite_atlas() -> bool:
 			return true
 	return false
 
+## Base drop-shadow distance (sprite pixels) while the CanvasGroup screen shader is active.
+## V-Slice shades the flattened atlas render texture, so `dist` is in sprite pixels and shrinks with camera zoom.
+## The screen variant measures pixels in screen space, so the distance is multiplied by the sprite's screen scale.
+var _cg_ds_base := -1.0
+var _cg_ds_written := -1.0
+
 func set_canvas_group_material(mat: Material) -> void:
+	_cg_ds_base = -1.0
+	_cg_ds_written = -1.0
 	if mat == null:
 		if _cg != null and is_instance_valid(_cg):
 			_cg.visible = false
@@ -160,9 +194,23 @@ func load_animate(asset_path: String) -> FunkinSprite:
 	_animate = AnimateAtlas.get_atlas(Paths.image(asset_path, ""))
 	return self
 
+var _pivot_rot := 0.0
+
 ## Script atlas sprites (FlxAtlasSprite / loadTextureAtlas): flixel-animate draws frame-label animations
 ## translated by -timeline bounds (the union of the main timeline), symbol animations by their own bounds.
 var flx_label_shift := false
+## Stage.buildStage() calls updateHitbox() on every stage prop; remember the scale used for that hitbox.
+var stage_prop_hitbox := false
+var stage_prop_hitbox_scale := Vector2.ONE
+## Script sprites (image / Sparrow) whose script called updateHitbox(): the scale at that call.
+## Flixel updateHitbox() sets offset = frame centre * (1 - scale), which anchors x/y at the scaled
+## top-left for THAT scale; a later scale change then scales around the frame centre and the graphic
+## moves relative to x/y (QT Rewired go-go-go end card: rewiredLogo updateHitbox at scale 2, then
+## tweened to 0.88, ended up in the top-left corner).
+var script_hitbox := false
+var script_hitbox_scale := Vector2.ONE
+## Node scale at the last _compute_base() call (redraw when it changes, see _notification).
+var _script_hitbox_drawn_scale := Vector2.INF
 
 func add_frames_anim(name: String, frames: Array, fps := 24.0, loop := false, offsets := Vector2.ZERO) -> void:
 	if frames.is_empty():
@@ -283,7 +331,34 @@ func stop_anim() -> void:
 func is_finished() -> bool:
 	return finished
 
+func _sync_canvas_group_drop_distance() -> void:
+	if _cg == null or not is_instance_valid(_cg) or not _cg.visible:
+		return
+	var mat := _cg.material as ShaderMaterial
+	if mat == null:
+		return
+	var cur = mat.get_shader_parameter("dist")
+	if cur == null:
+		return
+	var curf := float(cur)
+	if _cg_ds_base < 0.0 or not is_equal_approx(curf, _cg_ds_written):
+		_cg_ds_base = curf
+	var gs := get_global_transform().get_scale()
+	var sc := (absf(gs.x) + absf(gs.y)) * 0.5
+	if sc <= 0.0:
+		return
+	var want := _cg_ds_base * sc
+	if not is_equal_approx(curf, want):
+		mat.set_shader_parameter("dist", want)
+	_cg_ds_written = want
+
 func _process(delta: float) -> void:
+	_sync_canvas_group_drop_distance()
+	# Scale changes do not re-record the draw commands, and the script-hitbox correction depends on the scale.
+	if script_hitbox and _animate == null and scale != _script_hitbox_drawn_scale:
+		queue_redraw()
+		if _cg_draw != null and is_instance_valid(_cg_draw):
+			_cg_draw.queue_redraw()
 	advance(delta)
 	apply_motion(delta)
 	for el_spr in _attached_elements:
@@ -311,7 +386,23 @@ func _exit_tree() -> void:
 			el_spr.queue_free()
 	_attached_elements.clear()
 
+func _enter_tree() -> void:
+	set_notify_transform(true)
+
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_TRANSFORM_CHANGED:
+		# The atlas pivot correction depends on the node rotation, and Godot does not redraw on transform changes.
+		if _animate != null and rotation != _pivot_rot:
+			_pivot_rot = rotation
+			queue_redraw()
+			if _cg_draw != null and is_instance_valid(_cg_draw):
+				_cg_draw.queue_redraw()
+		# The script-hitbox correction depends on the node scale, which can change without a redraw
+		# (a scale tween on a static image: QT Rewired go-go-go end card).
+		if script_hitbox and _animate == null and scale != _script_hitbox_drawn_scale:
+			queue_redraw()
+			if _cg_draw != null and is_instance_valid(_cg_draw):
+				_cg_draw.queue_redraw()
 	if what == NOTIFICATION_PREDELETE:
 		if has_meta("hx_shim"):
 			var sh = get_meta("hx_shim")
@@ -397,6 +488,18 @@ func _ensure_clip_root(use_cg: bool) -> Node2D:
 			_clip_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 			_clip_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 			add_child(_clip_vp)
+			_clip_mask_vp = SubViewport.new()
+			_clip_mask_vp.name = "_ClipMaskVP"
+			_clip_mask_vp.transparent_bg = true
+			_clip_mask_vp.disable_3d = true
+			_clip_mask_vp.handle_input_locally = false
+			_clip_mask_vp.gui_disable_input = true
+			_clip_mask_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+			_clip_mask_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			add_child(_clip_mask_vp)
+			_clip_mask_draw = _MaskDraw.new()
+			_clip_mask_draw.name = "_ClipMaskDraw"
+			_clip_mask_vp.add_child(_clip_mask_draw)
 		target_parent = _clip_vp
 	if _clip_root == null or not is_instance_valid(_clip_root):
 		_clip_root = Node2D.new()
@@ -407,6 +510,25 @@ func _ensure_clip_root(use_cg: bool) -> Node2D:
 		target_parent.add_child(_clip_root)
 	_clip_root.visible = true
 	return _clip_root
+
+## Godot rotates and scales the node around its position (the frame top-left); FlxSprite does both around
+## origin = frame centre and adds `origin - offset` after the transform. Screen difference for a point:
+## (I - R*S) * (origin - offset). In local space (before the node's R*S) that is ((R*S)^-1 - I) * (origin - offset).
+func _atlas_pivot_shift(f: Dictionary) -> Vector2:
+	if _animate == null or (rotation == 0.0 and scale == Vector2.ONE):
+		return Vector2.ZERO
+	if scale.x == 0.0 or scale.y == 0.0:
+		return Vector2.ZERO
+	var size := Vector2.ZERO
+	if self is Character:
+		size = (self as Character).base_size / scale.abs()
+	elif f.has("timeline_size"):
+		size = f["timeline_size"]
+	if size == Vector2.ZERO:
+		size = frame_size()
+	var o := size * 0.5 - offset - get_anim_offsets()
+	var inv := Transform2D(rotation, scale, 0.0, Vector2.ZERO).affine_inverse()
+	return inv * o - o
 
 func _compute_base(f: Dictionary) -> Transform2D:
 	var size: Vector2 = f["size"]
@@ -435,7 +557,13 @@ func _compute_base(f: Dictionary) -> Transform2D:
 		base = base * Transform2D(0.0, cs)
 	if stage_matrix != Transform2D.IDENTITY:
 		base = base * stage_matrix
-	if flx_label_shift and _animate != null and rotation == 0.0 and scale.x != 0.0 and scale.y != 0.0 \
+	if stage_prop_hitbox and flx_label_shift and _animate != null and rotation == 0.0 and scale.x != 0.0 and scale.y != 0.0:
+		# Flixel with updateHitbox(): offset = frame centre * (1 - hitbox scale).
+		# Draw shift = frame centre * (hitbox scale - current scale); zero at the stage's own scale.
+		var h := frame_size() * 0.5 * (stage_prop_hitbox_scale - scale)
+		if h != Vector2.ZERO:
+			base = Transform2D(0.0, h / scale) * base
+	elif flx_label_shift and _animate != null and rotation == 0.0 and scale.x != 0.0 and scale.y != 0.0 \
 			and (not is_equal_approx(scale.x, 1.0) or not is_equal_approx(scale.y, 1.0)):
 		# FlxSprite scales (and rotates) around origin = frame centre; the node scale acts around the top-left.
 		# Without updateHitbox() (which sets offset = origin * (1 - scale) and re-anchors the top-left) a scaled
@@ -447,11 +575,53 @@ func _compute_base(f: Dictionary) -> Transform2D:
 		var o := frame_size() * 0.5 - offset - get_anim_offsets()
 		var l := Vector2(o.x * (1.0 - scale.x) / scale.x, o.y * (1.0 - scale.y) / scale.y)
 		base = Transform2D(0.0, l) * base
+	if script_hitbox and _animate == null and rotation == 0.0 and scale.x != 0.0 and scale.y != 0.0 \
+			and flx_graphic_size == Vector2.ZERO and not script_hitbox_scale.is_equal_approx(scale):
+		# Flixel: offset = centre * (1 - hitbox scale) stays fixed while the scale changes, and the draw
+		# position is pos - offset + origin * (1 - scale). Screen shift relative to the anchored top-left:
+		# centre * (hitbox scale - current scale); local shift = that / scale (the node scales it).
+		var o := frame_size() * 0.5 - get_anim_offsets()
+		var h := Vector2(o.x * (script_hitbox_scale.x - scale.x) / scale.x, o.y * (script_hitbox_scale.y - scale.y) / scale.y)
+		if h != Vector2.ZERO:
+			base = Transform2D(0.0, h) * base
+	if script_hitbox:
+		_script_hitbox_drawn_scale = scale
+	if rotation != 0.0 and _animate != null:
+		var ps := _atlas_pivot_shift(f)
+		if ps != Vector2.ZERO:
+			base = Transform2D(0.0, ps) * base
 	return base
 
-func _sync_clip_layers(container: Node2D, cmds: Array, base: Transform2D, mod: Color, use_rect_clip: bool, rect_clip: Rect2, inherit_mat: bool) -> void:
+
+func _apply_clip_mask_shader(mask_layer: Node2D) -> void:
+	if _clip_mask_vp == null or not is_instance_valid(_clip_mask_vp):
+		return
+	if _clip_mask_shader == null:
+		_clip_mask_shader = Shader.new()
+		_clip_mask_shader.code = _CLIP_MASK_SHADER
+	for ch in mask_layer.get_children():
+		if ch is CanvasItem:
+			var ci := ch as CanvasItem
+			var sm := ci.material as ShaderMaterial
+			if sm == null or sm.shader != _clip_mask_shader:
+				sm = ShaderMaterial.new()
+				sm.shader = _clip_mask_shader
+				ci.material = sm
+			sm.set_shader_parameter("mask_tex", _clip_mask_vp.get_texture())
+
+func _sync_clip_layers(container: Node2D, cmds: Array, base: Transform2D, mod: Color, use_rect_clip: bool, rect_clip: Rect2, inherit_mat: bool, manual_mask := false) -> void:
 	var slot := 0
 	var pending: Array = []
+	for original in cmds:
+		if original[0] is String and original[0] == "__dynamic__":
+			var expanded: Array = []
+			for item in cmds:
+				if item[0] is String and item[0] == "__dynamic__":
+					expanded.append_array(item[1].resolve(item[2], item[3]))
+				else:
+					expanded.append(item)
+			cmds = expanded
+			break
 	for c in cmds:
 		if c[0] is String and c[0] == "__clip__":
 			if not pending.is_empty():
@@ -461,7 +631,8 @@ func _sync_clip_layers(container: Node2D, cmds: Array, base: Transform2D, mod: C
 			var mask_layer := _get_or_create_clip_layer(container, slot)
 			slot += 1
 			mask_layer.visible = true
-			mask_layer.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+			mask_layer.clip_children = CanvasItem.CLIP_CHILDREN_DISABLED if manual_mask else CanvasItem.CLIP_CHILDREN_ONLY
+			mask_layer.skip_mask_draw = manual_mask
 			mask_layer.use_parent_material = false
 			mask_layer.material = null
 			_set_layer_backbuffer(mask_layer, false)
@@ -472,7 +643,12 @@ func _sync_clip_layers(container: Node2D, cmds: Array, base: Transform2D, mod: C
 			mask_layer.tex_ov = null
 			mask_layer.use_rect_clip = false
 			mask_layer.queue_redraw()
-			_sync_clip_layers(mask_layer, c[2], base, mod, use_rect_clip, rect_clip, inherit_mat)
+			if manual_mask:
+				_clip_mask_cmds = c[1]
+				_clip_mask_base = base
+			_sync_clip_layers(mask_layer, c[2], base, mod, use_rect_clip, rect_clip, inherit_mat, false)
+			if manual_mask:
+				_apply_clip_mask_shader(mask_layer)
 		elif c[0] is String and c[0] == "__blend__":
 			if not pending.is_empty():
 				_set_normal_clip_layer(container, slot, pending, base, mod, use_rect_clip, rect_clip, inherit_mat)
@@ -585,8 +761,17 @@ func _draw() -> void:
 			if _clip_vp.size != Vector2i(vp_w, vp_h):
 				_clip_vp.size = Vector2i(vp_w, vp_h)
 			var local_base := Transform2D(0.0, -_clip_vp_origin)
-			_sync_clip_layers(root, f["cmds"], local_base, tint, use_rect_clip, _clip_last, false)
+			_clip_manual = true
+			_clip_mask_cmds = []
+			_sync_clip_layers(root, f["cmds"], local_base, tint, use_rect_clip, _clip_last, false, true)
 			_clip_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+			if _clip_mask_vp != null and is_instance_valid(_clip_mask_vp):
+				if _clip_mask_vp.size != _clip_vp.size:
+					_clip_mask_vp.size = _clip_vp.size
+				_clip_mask_draw.cmds = _clip_mask_cmds
+				_clip_mask_draw.base_xf = _clip_mask_base
+				_clip_mask_draw.queue_redraw()
+				_clip_mask_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 			if _cg_draw != null and is_instance_valid(_cg_draw):
 				_cg_draw.queue_redraw()
 		else:
@@ -629,6 +814,9 @@ func _draw_sprite(ci: CanvasItem) -> void:
 static func _draw_mask_cmds(ci: CanvasItem, cmds: Array, base: Transform2D) -> void:
 	for c in cmds:
 		if c[0] is String:
+			if c[0] == "__dynamic__":
+				_draw_mask_cmds(ci, c[1].resolve(c[2], c[3]), base)
+				continue
 			if c[0] == "__sprite__":
 				_draw_sub_sprite(ci, c, base, Color.WHITE)
 			elif c[0] == "__clip__":
@@ -642,6 +830,8 @@ static func _draw_mask_cmds(ci: CanvasItem, cmds: Array, base: Transform2D) -> v
 static func _draw_tex_override_cmds(ci: CanvasItem, cmds: Array, base: Transform2D, mod: Color, tex_ov: Texture2D) -> void:
 	for c in cmds:
 		if c[0] is String:
+			if c[0] == "__dynamic__":
+				_draw_tex_override_cmds(ci, c[1].resolve(c[2], c[3]), base, mod, tex_ov)
 			continue
 		var region: Rect2 = c[1]
 		ci.draw_set_transform_matrix(base * (c[2] as Transform2D))
@@ -654,6 +844,9 @@ static func draw_frame_clipped(ci: CanvasItem, f: Dictionary, base: Transform2D,
 static func _draw_cmds_clipped(ci: CanvasItem, cmds: Array, base: Transform2D, mod: Color, clip: Rect2) -> void:
 	for c in cmds:
 		if c[0] is String:
+			if c[0] == "__dynamic__":
+				_draw_cmds_clipped(ci, c[1].resolve(c[2], c[3]), base, mod, clip)
+				continue
 			if c[0] == "__sprite__":
 				_draw_sub_sprite(ci, c, base, mod)
 			continue
@@ -716,6 +909,9 @@ static func draw_frame(ci: CanvasItem, f: Dictionary, base: Transform2D, mod := 
 static func _draw_cmds(ci: CanvasItem, cmds: Array, base: Transform2D, mod := Color.WHITE) -> void:
 	for c in cmds:
 		if c[0] is String:
+			if c[0] == "__dynamic__":
+				_draw_cmds(ci, c[1].resolve(c[2], c[3]), base, mod)
+				continue
 			if c[0] == "__sprite__":
 				_draw_sub_sprite(ci, c, base, mod)
 			continue

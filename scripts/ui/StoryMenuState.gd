@@ -21,6 +21,173 @@ var shown_score := 0.0
 static var last_level := 0
 static var last_diff := 1
 
+# Mod script support (modules hooked to StoryMenuState, ScriptedLevel overrides).
+var hx_added: Array = []
+var _hx_state_shim = null
+var hx_modules: Array = []
+var hx_level_props = HxShims.LevelPropsGroupShim.new()
+var hx_exiting := false
+var hx_high_score := 0
+var _hx_pending_accept := false
+# V-Slice puts the selected LevelTitle's top at y=480 and spaces titles by their height + 20.
+# Use a slightly larger gap so every week title reads as separate.
+const TITLE_TOP := 480.0
+const TITLE_GAP := 32.0
+const TITLE_MIN_ABOVE_STEP := 125.0
+
+func _hx_start_modules() -> void:
+	if not is_inside_tree(): return
+	hx_modules = HxBridge.get_all_modules("StoryMenuState")
+	if hx_modules.is_empty(): return
+	HxBridge.dispatch(hx_modules, "onStateChangeEnd", {"targetState": get_hx_state_shim()})
+	_hx_sync_positions()
+	if _hx_has_level_script():
+		hx_update_props_scripted()
+		hx_update_text()
+
+func get_hx_state_shim():
+	if _hx_state_shim == null:
+		_hx_state_shim = HxShims.StoryMenuStateShim.new()
+	_hx_state_shim.node = self
+	return _hx_state_shim
+
+func _hx_level():
+	if levels.is_empty(): return null
+	return HxShims.level_for(str(levels[cur_level]))
+
+func _hx_has_level_script() -> bool:
+	if levels.is_empty(): return false
+	HxBridge.load_all()
+	return HxBridge.scripts.get("level", {}).has(str(levels[cur_level]))
+
+## Flixel draws a sprite around origin = frame centre and subtracts offset after scaling:
+## drawn = x - offset + origin * (1 - scale) + pixel * scale.
+## FunkinSprite's node scale multiplies (pixel - offset), so compensate the node position.
+## Screen anchors (right edge for the switcher) stay in full FlxG.width coordinates.
+func _hx_menu_position(s: FunkinSprite) -> Vector2:
+	var one := Vector2.ONE - s.scale
+	var result := s.world_pos + s.frame_size() * 0.5 * one - s.offset * one
+	if s.has_meta("hx_prop_index"):
+		# Keep G-Slice's centred 1280-wide prop layout on wide screens, as for native props.
+		var i := int(s.get_meta("hx_prop_index", 0))
+		result.x += frame_x() + 1280.0 * 0.25 * i - vs().x * 0.25 * i
+	var prev_offset: Vector2 = s.get_meta("hx_drawn_offset", Vector2.ZERO)
+	if prev_offset != s.offset:
+		s.set_meta("hx_drawn_offset", s.offset)
+		s.queue_redraw()
+	return result
+
+## Script sprites use FlxSprite.x/y (world_pos); menus draw Node2D.position.
+func _hx_sync_positions() -> void:
+	for n in hx_added:
+		if n != null and is_instance_valid(n) and n is FunkinSprite:
+			(n as FunkinSprite).position = _hx_menu_position(n as FunkinSprite)
+	for p in prop_sprites:
+		if p != null and is_instance_valid(p) and p.get_parent() == props_root and p.has_meta("hx_prop_index"):
+			p.position = _hx_menu_position(p as FunkinSprite)
+
+func _title_heights() -> Array:
+	var hs: Array = []
+	for t in title_sprites:
+		hs.append((t as FunkinSprite).frame_size().y * absf((t as FunkinSprite).scale.y))
+	return hs
+
+## StoryMenuState.repositionTitles(): absolute top edges, based on the height of each title.
+func _title_targets() -> Array:
+	var hs := _title_heights()
+	var ys: Array = []
+	ys.resize(hs.size())
+	if hs.is_empty(): return ys
+	var c := clampi(cur_level, 0, hs.size() - 1)
+	ys[c] = TITLE_TOP
+	for i in range(c - 1, -1, -1):
+		ys[i] = float(ys[i + 1]) - maxf(float(hs[i]) + TITLE_GAP, TITLE_MIN_ABOVE_STEP)
+	for i in range(c + 1, hs.size()):
+		ys[i] = float(ys[i - 1]) + float(hs[i - 1]) + TITLE_GAP
+	return ys
+
+func _place_title(t: FunkinSprite, top: float) -> void:
+	t.set_meta("title_top", top)
+	# Titles are centred nodes. Flixel scales around the same centre; offset is subtracted as-is.
+	t.position = Vector2(vs().x / 2.0, top + t.frame_size().y / 2.0) - t.offset * (Vector2.ONE - t.scale)
+	var prev_offset: Vector2 = t.get_meta("hx_drawn_offset", Vector2.ZERO)
+	if prev_offset != t.offset:
+		t.set_meta("hx_drawn_offset", t.offset)
+		t.queue_redraw()
+
+func _init_title_positions() -> void:
+	var ys := _title_targets()
+	for i in title_sprites.size():
+		_place_title(title_sprites[i] as FunkinSprite, float(ys[i]))
+
+func hx_rebuild_titles() -> void:
+	var keep := str(levels[cur_level]) if not levels.is_empty() else ""
+	for t in title_sprites:
+		if is_instance_valid(t):
+			if t.get_parent(): t.get_parent().remove_child(t)
+			t.queue_free()
+	title_sprites.clear()
+	for i in levels.size():
+		var lv := LevelData.fetch(levels[i])
+		var t := FunkinSprite.image(Paths.image(lv["titleAsset"]))
+		t.centered = true
+		add_child(t)
+		move_child(t, 1 + i)
+		title_sprites.append(t)
+	var idx := levels.find(keep)
+	if idx >= 0: cur_level = idx
+	_init_title_positions()
+
+## changeLevel(change): keeps the current level id when it is still in levelList.
+func hx_change_level_keep(change: int) -> void:
+	if levels.is_empty(): return
+	cur_level = wrapi(cur_level + change, 0, levels.size())
+	last_level = cur_level
+	_change_level(0, false)
+
+func hx_update_text() -> void:
+	if levels.is_empty(): return
+	var lv := LevelData.fetch(levels[cur_level])
+	var names = HxShims.level_call(_hx_level(), "getSongDisplayNames", [difficulties[cur_diff]])
+	var tracks := "TRACKS\n\n"
+	if names is Array:
+		for n in names:
+			tracks += str(n).to_upper() + "\n"
+	else:
+		for sng in lv["songs"]:
+			var song := SongRegistry.fetch(sng)
+			tracks += (song.get_song_name() if song else sng).to_upper() + "\n"
+	tracks_label.text = tracks
+	var t = HxShims.level_call(_hx_level(), "getTitle", [])
+	name_label.text = str(t) if t != null else str(lv["name"])
+
+## StoryMenuState.updateProps(): props from currentLevel.buildProps(levelProps.members).
+func hx_update_props_scripted() -> void:
+	if not _hx_has_level_script():
+		_change_level(0, false)
+		return
+	var res = HxShims.level_call(_hx_level(), "buildProps", [hx_level_props.members])
+	if not (res is Array):
+		return
+	var keep: Array = []
+	for p in res:
+		var n := HxShims.node_of(p)
+		if n is FunkinSprite: keep.append(n)
+	for p in prop_sprites:
+		if is_instance_valid(p) and not keep.has(p):
+			if p.get_parent(): p.get_parent().remove_child(p)
+			p.queue_free()
+	prop_sprites.clear()
+	hx_level_props.members = (res as Array).duplicate()
+	for i in keep.size():
+		var s: FunkinSprite = keep[i]
+		s.set_meta("hx_prop_index", i)
+		if s.get_parent() != props_root:
+			if s.get_parent(): s.get_parent().remove_child(s)
+			props_root.add_child(s)
+		prop_sprites.append(s)
+	_hx_sync_positions()
+
 func _ready() -> void:
 	DebugConsole.mark_menu_entered()
 	GlobalAudio.play_menu_music()
@@ -36,9 +203,9 @@ func _ready() -> void:
 		var lv := LevelData.fetch(levels[i])
 		var t := FunkinSprite.image(Paths.image(lv["titleAsset"]))
 		t.centered = true
-		t.position = Vector2(w / 2.0, 480 + i * 120)
 		add_child(t)
 		title_sprites.append(t)
+	_init_title_positions()
 	var top := ColorRect.new(); top.mouse_filter = Control.MOUSE_FILTER_IGNORE; top.color = Color.BLACK; top.size = Vector2(w, 56); add_child(top)
 	yellow = ColorRect.new(); yellow.mouse_filter = Control.MOUSE_FILTER_IGNORE; yellow.position = Vector2(0, 56); yellow.size = Vector2(w, 400); add_child(yellow)
 	props_root = Node2D.new(); add_child(props_root)
@@ -67,13 +234,35 @@ func _ready() -> void:
 	add_back_button()
 	_change_level(0, false)
 	_change_diff(0, false)
+	# Deferred: Transition.current is set only after this state is added, and FlxG.state must be this StoryMenuState.
+	_hx_start_modules.call_deferred()
 
 func _process(delta: float) -> void:
 	conductor.update(GlobalAudio.music_time_ms())
+	if not hx_modules.is_empty():
+		HxBridge.dispatch(hx_modules, "onUpdate", {"elapsed": delta})
+		HxApi.flxg.signals.postUpdate.dispatch()
+		_hx_sync_positions()
+		if _hx_pending_accept:
+			_hx_pending_accept = false
+			# X-PANSION starts a non-BF bonus week variant itself (its own selectedLevel flag is private to the module).
+			var mod_starts := false
+			var bm = HxBridge.get_module("BonusWeekStoryMode")
+			var cs = bm.call_hx("get_curSelected") if bm != null else null
+			if bm != null:
+				mod_starts = cs != null and int(cs) != 0
+			if not input_locked and not mod_starts:
+				_start_selected_level()
+		HxShims.TouchUtilShim.end_frame()
+		HxShims.StoryControlsShim.edge.clear()
+	var title_ys := _title_targets()
+	# V-Slice: MathUtil.smoothLerpPrecision(y, targetY, elapsed, 0.451), precision 0.01.
+	var title_k := 1.0 - pow(0.01, delta / 0.451)
 	for i in title_sprites.size():
 		var t: FunkinSprite = title_sprites[i]
-		var ty := 480.0 + (i - cur_level) * 120.0 + 40.0
-		t.position.y = lerpf(t.position.y, ty, 1.0 - exp(-delta * 10.0))
+		var top := float(t.get_meta("title_top", title_ys[i]))
+		top = lerpf(top, float(title_ys[i]), title_k)
+		_place_title(t, top)
 		t.modulate.a = 1.0 if i == cur_level else 0.6
 	if conductor.current_beat != last_beat:
 		last_beat = conductor.current_beat
@@ -111,6 +300,8 @@ func _change_level(d: int, sound := true) -> void:
 		var song := SongRegistry.fetch(s)
 		tracks += (song.get_song_name() if song else s).to_upper() + "\n"
 	tracks_label.text = tracks
+	if not hx_modules.is_empty() and _hx_has_level_script():
+		hx_update_text()
 	for p in prop_sprites:
 		if is_instance_valid(p):
 			if p.get_parent() != null:
@@ -148,6 +339,8 @@ func _change_level(d: int, sound := true) -> void:
 		s.position = Vector2(frame_x() + float(off[0]) + 1280.0 * 0.25 * i, float(off[1])) + fs * (1.0 - sc) / 2.0
 		props_root.add_child(s)
 		prop_sprites.append(s)
+	if not hx_modules.is_empty() and _hx_has_level_script():
+		hx_update_props_scripted()
 
 func _change_diff(d: int, sound := true) -> void:
 	cur_diff = wrapi(cur_diff + d, 0, difficulties.size())
@@ -171,6 +364,12 @@ func on_left() -> void: _change_diff(-1)
 func on_right() -> void: _change_diff(1)
 
 func on_tap(pos: Vector2) -> void:
+	# Mod switcher arrows (X-PANSION bonus week) get the tap first; their module handles it on release.
+	for n in hx_added:
+		if n != null and is_instance_valid(n) and n is FunkinSprite and (n as CanvasItem).visible and (n as CanvasItem).modulate.a > 0.05:
+			var r := HxShims.TouchUtilShim._node_screen_rect(n)
+			if r.has_point(pos):
+				return
 	if Rect2(arrow_left.position - Vector2(20, 20), arrow_left.get_size() + Vector2(40, 40)).has_point(pos):
 		on_left(); return
 	if Rect2(arrow_right.position - Vector2(20, 20), arrow_right.get_size() + Vector2(40, 40)).has_point(pos):
@@ -184,6 +383,13 @@ func on_tap(pos: Vector2) -> void:
 			return
 
 func on_accept() -> void:
+	# Let StoryMenuState modules see ACCEPT / the tap first (X-PANSION starts the chosen player variant itself).
+	if not hx_modules.is_empty() and not levels.is_empty() and str(levels[cur_level]) == "bonusweek":
+		_hx_pending_accept = true
+		return
+	_start_selected_level()
+
+func _start_selected_level() -> void:
 	input_locked = true
 	last_level = cur_level
 	last_diff = cur_diff
@@ -204,5 +410,32 @@ func on_accept() -> void:
 
 func on_back() -> void:
 	input_locked = true
+	hx_exiting = true
 	GlobalAudio.sfx("cancelMenu", 0.6)
 	Transition.switch_state("res://scripts/ui/MainMenuState.gd")
+
+func _hx_on_switch_arrow(pos: Vector2) -> bool:
+	if levels.is_empty() or str(levels[cur_level]) != "bonusweek" or input_locked:
+		return false
+	for n in hx_added:
+		if n != null and is_instance_valid(n) and n is FunkinSprite and (n as FunkinSprite).anims.has("select") and (n as CanvasItem).visible and (n as CanvasItem).modulate.a > 0.05:
+			if HxShims.TouchUtilShim._node_screen_rect(n).has_point(pos):
+				return true
+	return false
+
+## Feed touches / mouse clicks to TouchUtil so StoryMenuState modules can use TouchUtil.pressAction (Android taps).
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var kc: int = event.keycode if event.keycode != 0 else event.physical_keycode
+		HxShims.StoryControlsShim.notify_key(kc, event.pressed, event.echo)
+	if hx_modules.is_empty():
+		return
+	if event is InputEventScreenTouch:
+		HxShims.TouchUtilShim.notify_touch(event.pressed, event.position, event.index)
+		# Switcher arrows drawn over the back button area get the tap (the module switches on release).
+		if not event.pressed and _hx_on_switch_arrow(event.position):
+			get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag:
+		HxShims.TouchUtilShim.notify_drag(event.position, event.index)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		HxShims.TouchUtilShim.notify_touch(event.pressed, event.position, -1)
