@@ -274,7 +274,7 @@ func rebuild_atlas_anims() -> void:
 					shifted.append(f2)
 				fr = shifted
 		anims[aname]["frames"] = fr
-	if saved_anim != "" and anims.has(saved_anim):
+	if anims.has(saved_anim) and (saved_anim != "" or (_anim_sources.has(saved_anim) and not cur_anim.is_empty())):
 		cur_anim = anims[saved_anim]
 		frame_index = clampi(saved_frame, 0, maxi(0, (cur_anim["frames"] as Array).size() - 1))
 		frame_time = saved_time
@@ -511,6 +511,47 @@ func _ensure_clip_root(use_cg: bool) -> Node2D:
 	_clip_root.visible = true
 	return _clip_root
 
+## Allocate clipping / blending layers during song loading instead of on the first visible clipped frame.
+func prewarm_clip_layers() -> bool:
+	if _clip_root != null and is_instance_valid(_clip_root):
+		return false
+	if tile_size != Vector2.ZERO:
+		return false
+	var clipped: Dictionary = {}
+	var cur := current_frame()
+	if not cur.is_empty() and bool(cur.get("has_clip", false)):
+		clipped = cur
+	else:
+		for an in anims.values():
+			for fr in an.get("frames", []):
+				if bool(fr.get("has_clip", false)):
+					clipped = fr
+					break
+			if not clipped.is_empty():
+				break
+	if clipped.is_empty():
+		return false
+	var use_cg := _cg != null and is_instance_valid(_cg) and _cg.visible
+	var root := _ensure_clip_root(use_cg)
+	var use_rect_clip := clip_obj != null and tex_override == null
+	if use_cg:
+		var fb: Rect2 = clipped.get("bounds", Rect2(Vector2.ZERO, clipped["size"]))
+		var pad := 2.0
+		_clip_vp_origin = Vector2(floorf(fb.position.x - pad), floorf(fb.position.y - pad))
+		_clip_vp.size = Vector2i(maxi(2, int(ceilf(fb.size.x + pad * 2.0))), maxi(2, int(ceilf(fb.size.y + pad * 2.0))))
+		_clip_mask_vp.size = _clip_vp.size
+		_clip_manual = true
+		_clip_mask_cmds = []
+		_sync_clip_layers(root, clipped["cmds"], Transform2D(0.0, -_clip_vp_origin), tint, use_rect_clip, clip_rect_now(), false, true)
+	else:
+		root.use_parent_material = material != null
+		_sync_clip_layers(root, clipped["cmds"], _compute_base(clipped), tint * self_modulate, use_rect_clip, clip_rect_now(), material != null)
+	root.visible = false
+	queue_redraw()
+	if _cg_draw != null and is_instance_valid(_cg_draw):
+		_cg_draw.queue_redraw()
+	return true
+
 ## Godot rotates and scales the node around its position (the frame top-left); FlxSprite does both around
 ## origin = frame centre and adds `origin - offset` after the transform. Screen difference for a point:
 ## (I - R*S) * (origin - offset). In local space (before the node's R*S) that is ((R*S)^-1 - I) * (origin - offset).
@@ -546,9 +587,18 @@ func _compute_base(f: Dictionary) -> Transform2D:
 	var fy := flip_y != bool(cur_anim.get("flip_y", false))
 	if fx or fy:
 		var w := flip_width if flip_width >= 0.0 else size.x
+		var h := size.y
+		# FlxAnimate.prepareAnimateMatrix mirrors within the whole timeline bounds, not the current frame.
+		# Using the current frame put flipped script atlases (Tricky's downscroll health clown) off screen
+		# or at a different position on every animation frame.
+		if flx_label_shift and _animate != null and not (self is Character) and f.has("timeline_size"):
+			var ts: Vector2 = f["timeline_size"]
+			if flip_width < 0.0 and ts.x > 0.0:
+				w = ts.x
+			if ts.y > 0.0:
+				h = ts.y
 		if f.has("flip_w"):
 			w = float(f["flip_w"])  # multi-atlas sub-atlas frame: its own timeline bounds width
-		var h := size.y
 		base = base * Transform2D(Vector2(-1 if fx else 1, 0), Vector2(0, -1 if fy else 1), Vector2(w if fx else 0.0, h if fy else 0.0))
 	var cs: Vector2 = Vector2.ZERO
 	if not apply_stage_matrix:

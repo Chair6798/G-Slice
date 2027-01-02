@@ -66,6 +66,8 @@ static func install() -> void:
 	G.register_class("FlxText", func(a): return TextShim.make_text(a))
 	G.register_class("FunkinText", func(a): return TextShim.make_text(a))
 	G.register_class("FlxCamera", func(_a): return CameraShim.new("custom"))
+	G.register_class("FunkinCamera", func(a): return PanelCameraShim.make(a))
+	G.register_global("FlxCameraFollowStyle", {"LOCKON": "LOCKON", "PLATFORMER": "PLATFORMER", "TOPDOWN": "TOPDOWN", "TOPDOWN_TIGHT": "TOPDOWN_TIGHT", "SCREEN_BY_SCREEN": "SCREEN_BY_SCREEN", "NO_DEAD_ZONE": "NO_DEAD_ZONE"})
 	G.register_class("FunkinVideoSprite", func(a): return HxShims.FunkinVideoSpriteShim.make(a))
 	G.register_class("NoteSprite", func(a): return HxShims.NoteSpriteShim.make(a))
 	G.register_class("SongNoteData", func(a): return HxShims.SongNoteDataShim.make(a))
@@ -314,14 +316,23 @@ class CameraManagerShim extends Shim:
 	func hx_get_list() -> Array: return list
 	func add(cam = null, _default_draw = true):
 		if cam != null and not list.has(cam): list.append(cam)
+		_panel_changed(cam, true)
 		return cam
 	func insert(cam = null, idx = 0, _default_draw = true):
 		if cam != null:
 			list.erase(cam)
 			list.insert(clampi(int(HxApi.num(idx)), 0, list.size()), cam)
+		_panel_changed(cam, true)
 		return cam
 	func remove(cam = null, _destroy = true) -> void:
 		if cam != null: list.erase(cam)
+		_panel_changed(cam, false)
+	func _panel_changed(cam, added: bool) -> void:
+		if cam == null or not (cam is PanelCameraShim): return
+		var ps = HxApi.play_state
+		if ps == null or not is_instance_valid(ps): return
+		if added: ps.hx_panel_camera_added(cam)
+		else: ps.hx_panel_camera_removed(cam)
 	func hx_call_any(_n: String, _a: Array): return null
 
 class CameraShim extends Shim:
@@ -638,6 +649,7 @@ class PlayStateShim extends Shim:
 	func hx_get_mayPauseGame(): return ps.hx_may_pause
 	func hx_set_mayPauseGame(v) -> void: ps.hx_may_pause = bool(v)
 	func hx_get_isMinimalMode(): return false
+	func hx_get_initialized(): return ps != null and is_instance_valid(ps) and not ps._loading_song
 	func hx_get_isChartingMode(): return false
 	func hx_get_isPracticeMode(): return false
 	func hx_get_isPlayerDying(): return ps.game_over
@@ -911,6 +923,7 @@ class ConstantsShim extends Shim:
 	var HEALTH_MISS_PENALTY := -0.08
 	var HEALTH_GHOST_MISS_PENALTY := -0.04
 	var SCORE_MISS_PENALTY := -10
+	var MS_PER_SEC := 1000
 	var SCORE_GHOST_MISS_PENALTY := -10
 	var JUDGEMENT_SICK_COMBO_BREAK := false
 	var JUDGEMENT_GOOD_COMBO_BREAK := false
@@ -1447,6 +1460,9 @@ class SpriteShim extends Shim:
 	static func make_new(args: Array) -> SpriteShim:
 		var s := FunkinSprite.new()
 		HxApi.track_node(s)
+		# Flixel sprites scale around their centre before updateHitbox() (initial scale 1).
+		s.script_hitbox = true
+		s.script_hitbox_scale = Vector2.ONE
 		var sh := SpriteShim.wrap(s)
 		sh.hx_super_new(args)
 		return sh
@@ -1482,6 +1498,9 @@ class SpriteShim extends Shim:
 		ns.scroll_factor = spr.scroll_factor
 		ns.z_index = spr.z_index
 		ns.flx_graphic_size = spr.flx_graphic_size
+		ns.flx_hb_scale = spr.flx_hb_scale
+		ns.script_hitbox = spr.script_hitbox
+		ns.script_hitbox_scale = spr.script_hitbox_scale
 		if spr._sparrow != null: ns._sparrow = spr._sparrow
 		ns.anims = spr.anims.duplicate()
 		if spr._animate != null: ns._animate = spr._animate
@@ -1575,6 +1594,8 @@ class SpriteShim extends Shim:
 		if not _ok(): return
 		spr.flip_y = bool(v)
 		spr.queue_redraw()
+		if spr._cg_draw != null and is_instance_valid(spr._cg_draw):
+			spr._cg_draw.queue_redraw()
 	func hx_get_color() -> int:
 		if not _ok(): return 0xFFFFFFFF
 		var c: Color = spr.self_modulate
@@ -1782,6 +1803,7 @@ class SpriteShim extends Shim:
 	func loadTextureAtlas(path = "", lib = null, settings = null):
 		atlas_mode = true
 		if not _ok(): return self
+		var previous_atlas: AnimateAtlas = spr._animate
 		var p := str(path)
 		if p.begins_with("res://"):
 			spr._animate = AnimateAtlas.get_atlas(p)
@@ -1801,6 +1823,17 @@ class SpriteShim extends Shim:
 			if settings.has("applyStageMatrix"):
 				spr.set_apply_stage_matrix(bool(settings["applyStageMatrix"]))
 		_atlas_fps = fps
+		# Reloading an atlas replaces the frames cached by the previously loaded atlas
+		# (HAZIER RIVER Nene replaces its A-Bot atlas with a custom speaker).
+		if spr._animate != null and previous_atlas != null and previous_atlas != spr._animate and not (spr is Character) \
+			and not spr._anim_sources.is_empty():
+			if spr.apply_stage_matrix:
+				spr.stage_matrix = spr._animate.stage_matrix
+			spr.rebuild_atlas_anims()
+			if spr.cur_anim_name == "" and spr.anims.has("") and not spr.cur_anim.is_empty():
+				spr.anims[""]["fps"] = fps
+				spr.play("", true)
+				spr.finished = true
 		# like FlxAnimate: the main timeline is shown (frame 0) until an animation is played
 		if spr._animate != null and not spr.anims.has(""):
 			spr.add_animate_anim("", "", fps, false, [], false)
@@ -1836,6 +1869,12 @@ class SpriteShim extends Shim:
 		if not _ok(): return
 		if spr.flx_graphic_size != Vector2.ZERO:
 			spr.flx_hb_scale = spr.scale / spr.flx_graphic_size
+		elif spr._animate != null:
+			# FlxAnimate.updateHitbox(): offset = frame centre * (1 - scale).
+			# Atlas drawing already applies (origin - offset) * (1 - scale), so this
+			# cancels the centre-pivot shift and anchors the scaled top-left at x/y.
+			var fsz: Vector2 = spr.frame_size()
+			spr.offset = -0.5 * (fsz * spr.scale.abs() - fsz)
 		else:
 			spr.offset = Vector2.ZERO
 		spr.script_hitbox = true
@@ -3466,3 +3505,178 @@ class HealthBarShim extends Shim:
 	func hx_get_any(_k: String): return null
 	func hx_set_any(_k: String, _v) -> void: pass
 	func hx_call_any(_k: String, _a: Array): return null
+
+
+## funkin.graphics.FunkinCamera used as an extra game camera (X-Pansion CameraPanel):
+## a rectangle on screen (x/y/width/height) that redraws the stage with its own scroll and zoom.
+class PanelCameraShim extends CameraShim:
+	var px := 0.0
+	var py := 0.0
+	var pw := 0.0
+	var ph := 0.0
+	var pzoom := 1.0
+	var pscroll := Vector2.ZERO
+	var follow_target = null
+	var pvisible := true
+	var palpha := 1.0
+	var pbg := 0xFF000000
+	var cam_id := ""
+	static func make(a: Array) -> PanelCameraShim:
+		var c := PanelCameraShim.new("panel")
+		c.cam_id = str(a[0]) if a.size() > 0 and a[0] != null else ""
+		c.px = HxApi.arg(a, 1)
+		c.py = HxApi.arg(a, 2)
+		var z := HxApi.arg(a, 5, 0.0)
+		if z == 0.0: z = 1.0
+		c.pzoom = z
+		var vs: Vector2 = HxApi.tree().root.get_visible_rect().size
+		var w := HxApi.arg(a, 3, 0.0)
+		var h := HxApi.arg(a, 4, 0.0)
+		if w <= 0.0: w = ceilf(vs.x / z)
+		if h <= 0.0: h = ceilf(vs.y / z)
+		c.pw = w
+		c.ph = h
+		return c
+	func hx_type_name() -> String: return "FunkinCamera"
+	func hx_get_x() -> float: return px
+	func hx_set_x(v) -> void: px = HxApi.num(v)
+	func hx_get_y() -> float: return py
+	func hx_set_y(v) -> void: py = HxApi.num(v)
+	func hx_get_width() -> int: return int(pw)
+	func hx_set_width(v) -> void: pw = HxApi.num(v, pw)
+	func hx_get_height() -> int: return int(ph)
+	func hx_set_height(v) -> void: ph = HxApi.num(v, ph)
+	func hx_get_zoom() -> float: return pzoom
+	func hx_set_zoom(v) -> void: pzoom = HxApi.num(v, 1.0)
+	func hx_get_visible() -> bool: return pvisible
+	func hx_set_visible(v) -> void: pvisible = bool(v)
+	func hx_get_alpha() -> float: return palpha
+	func hx_set_alpha(v) -> void: palpha = clampf(HxApi.num(v, 1.0), 0.0, 1.0)
+	func hx_get_bgColor() -> int: return pbg
+	func hx_set_bgColor(v) -> void: pbg = int(HxApi.num(v))
+	var style: String = "LOCKON"
+	var followLerp := 1.0
+	var followActive := true
+	var deadzone = null
+	var targetOffset = HxShims.VecShim.local(0.0, 0.0)
+	var _scroll_target := Vector2.ZERO
+	var pangle := 0.0
+
+	func hx_get_angle() -> float: return pangle
+	func hx_set_angle(v) -> void: pangle = HxApi.num(v)
+	func hx_get_scroll(): return HxShims.VecShim.bind(self, "pscroll")
+	func hx_set_scroll(v) -> void:
+		if v != null:
+			pscroll = Vector2(HxApi.num(HxApi.read_any(v, "x")), HxApi.num(HxApi.read_any(v, "y")))
+
+	func hx_get_viewWidth() -> float: return pw / (pzoom if pzoom != 0.0 else 1.0)
+	func hx_get_viewHeight() -> float: return ph / (pzoom if pzoom != 0.0 else 1.0)
+
+	static func _n(obj, name: String) -> float:
+		if obj == null: return 0.0
+		if typeof(obj) == TYPE_OBJECT and not is_instance_valid(obj): return 0.0
+		return HxApi.num(HxApi.read_any(obj, name))
+
+	func _screen_size() -> Vector2:
+		var ws := Vector2(pw, ph)
+		if pzoom != 0.0:
+			return ws / pzoom
+		return ws
+
+	func follow(target = null, follow_style = null, lerp = 1.0) -> void:
+		follow_target = target
+		style = "LOCKON" if follow_style == null else str(follow_style).get_slice(".", 1 if str(follow_style).contains(".") else 0)
+		followLerp = HxApi.num(lerp, 1.0)
+		deadzone = null
+		match style:
+			"PLATFORMER":
+				var w := pw / 8.0
+				var h := ph / 3.0
+				deadzone = HxShims.FlxRectClass.make((pw - w) / 2.0, (ph - h) / 2.0 - h * 0.25, w, h)
+			"TOPDOWN":
+				var helper := maxf(pw, ph) / 4.0
+				deadzone = HxShims.FlxRectClass.make((pw - helper) / 2.0, (ph - helper) / 2.0, helper, helper)
+			"TOPDOWN_TIGHT":
+				var helper := maxf(pw, ph) / 4.0 / 2.0
+				deadzone = HxShims.FlxRectClass.make((pw - helper) / 2.0, (ph - helper) / 2.0, helper, helper)
+			"SCREEN_BY_SCREEN":
+				deadzone = HxShims.FlxRectClass.make(0.0, 0.0, pw, ph)
+			"NO_DEAD_ZONE":
+				deadzone = null
+			_:
+				style = "LOCKON"
+				var w := _n(target, "width")
+				var h := _n(target, "height")
+				deadzone = HxShims.FlxRectClass.make((pw - w) / 2.0, (ph - h) / 2.0 - h * 0.25, w, h)
+
+	func hx_get_target(): return follow_target
+	func hx_set_target(v) -> void:
+		if follow_target == null and v != null and deadzone == null and style == "LOCKON":
+			follow(v, style, followLerp)
+		else:
+			follow_target = v
+
+	func _update_follow_target() -> bool:
+		var t = follow_target
+		if t == null: return false
+		if typeof(t) == TYPE_OBJECT and not is_instance_valid(t): return false
+		var tw := _n(t, "width")
+		var th := _n(t, "height")
+		var p := Vector2(_n(t, "x"), _n(t, "y")) + Vector2(_n(targetOffset, "x"), _n(targetOffset, "y"))
+		if style == "LOCKON":
+			# Centre this camera's own view on the target (Flixel LOCKON).
+			_scroll_target = p + Vector2(tw * 0.5, th * 0.75) - Vector2(pw, ph) * 0.5
+		elif deadzone == null:
+			_scroll_target = p + Vector2(tw, th) * 0.5 - Vector2(pw, ph) * 0.5
+		elif style == "SCREEN_BY_SCREEN":
+			var view := _screen_size()
+			var margin := (Vector2(pw, ph) - view) * 0.5
+			var left := pscroll + margin
+			var right := left + view
+			if p.x >= right.x:
+				_scroll_target.x += view.x
+			elif p.x + tw < left.x:
+				_scroll_target.x -= view.x
+			if p.y >= right.y:
+				_scroll_target.y += view.y
+			elif p.y + th < left.y:
+				_scroll_target.y -= view.y
+		else:
+			var dz := Vector2(_n(deadzone, "x"), _n(deadzone, "y"))
+			var ds := Vector2(_n(deadzone, "width"), _n(deadzone, "height"))
+			for axis in 2:
+				var low: float = p[axis] - dz[axis]
+				if _scroll_target[axis] > low:
+					_scroll_target[axis] = low
+				var high: float = p[axis] + (tw if axis == 0 else th) - dz[axis] - ds[axis]
+				if _scroll_target[axis] < high:
+					_scroll_target[axis] = high
+		return true
+
+	func update_follow(delta: float) -> void:
+		if follow_target == null or not followActive:
+			return
+		if not _update_follow_target():
+			return
+		if followLerp >= 1.0:
+			pscroll = _scroll_target
+		elif followLerp > 0.0:
+			var adjusted := 1.0 - pow(1.0 - followLerp, delta * 60.0)
+			pscroll += (_scroll_target - pscroll) * adjusted
+
+	func snapToTarget() -> void:
+		if _update_follow_target():
+			pscroll = _scroll_target
+
+	func focusOn(point = null) -> void:
+		if point != null:
+			pscroll = Vector2(_n(point, "x"), _n(point, "y")) - Vector2(pw, ph) * 0.5
+			_scroll_target = pscroll
+
+	func setPosition(nx = 0.0, ny = 0.0) -> void:
+		px = HxApi.num(nx)
+		py = HxApi.num(ny)
+
+	func setSize(nw = 0.0, nh = 0.0) -> void:
+		pw = HxApi.num(nw, pw)
+		ph = HxApi.num(nh, ph)

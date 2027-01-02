@@ -82,6 +82,8 @@ func _ready() -> void:
 			var v = str_to_var(p[1])
 			if p[0].begins_with("ch."):
 				Save.coolhud_opts[p[0].substr(3)] = bool(v)
+			elif p[0] == "mute_vocals_on_miss":
+				Save.mute_vocals_on_miss = Save.normalize_mute_vocals(p[1])
 			else:
 				Save.set(p[0], v)
 	if args.has("quit-at"):

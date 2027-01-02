@@ -63,6 +63,8 @@ var health_bar_fill: Node2D
 var icon_p1: HealthIcon
 var icon_p2: HealthIcon
 var score_label: Label
+var botplay_label: Label
+var _botplay_sine := 0.0
 var coolhud: CoolHUD = null   # CoolHUD 2 (Options → CoolHUD), null when switched off
 var song_subtitles: SongSubtitles = null
 var subtitles_layer: CanvasLayer = null
@@ -75,6 +77,15 @@ var popup_root: Node2D
 var inst: AudioStreamPlayer
 var player_voices: Array = []
 var opponent_voices: Array = []
+const OPPONENT_VOCAL_PRE_MS := 150.0
+const OPPONENT_VOCAL_POST_MS := 250.0
+const OPPONENT_VOCAL_MERGE_MS := 150.0
+var _opponent_vocal_starts := PackedFloat64Array()
+var _opponent_vocal_ends := PackedFloat64Array()
+var _has_shared_vocals := false
+var _missed_player_vocals := false
+var _auto_vocal_state := -1   # last applied state: 0 outside opponent window, 1 inside
+var _auto_vocal_mode := ""
 
 # state
 var song_time := -5000.0
@@ -211,6 +222,9 @@ func _ready() -> void:
 			return
 		Stage.precache(_psid)
 	_init_hud()
+	# V-Slice places the health icons when the HUD is created; scripts read iconP1.y in onSongLoaded
+	# (Tricky places its health clown relative to it). Before this, the icons were still at (0, 0).
+	_update_hud()
 	if not await _song_load_step("Loading HUD...", 0.70):
 		return
 	_init_audio()
@@ -252,6 +266,7 @@ func _ready() -> void:
 	if not await _song_load_step("Preparing song...", 1.0):
 		return
 	get_viewport().size_changed.connect(_on_viewport_resized)
+	HxShims.SongSequenceShim.ran_before_song = false
 	# Events at/below t=0 are applied immediately so the camera starts in the right place.
 	events = []
 	for ev in chart.events:
@@ -264,8 +279,15 @@ func _ready() -> void:
 	# which was still (0, 0) here, so the camera swept in from the stage's top-left corner (vs wamp 'vamp' intro).
 	cam_pos = cam_follow
 	_process_events(0.0)
+	# V-Slice activates time-0 events when the song reaches 0. Keep the early initial camera,
+	# but remember these so a countdown SongSequence does not leave the camera where it moved it.
+	for i in range(events.size()):
+		var initial: SongEventData = events[i]
+		if initial.time == 0.0 and initial.activated and initial.event_kind in ["FocusCamera", "ZoomCamera"]:
+			_initial_camera_events.append(initial)
 	cam_pos = cam_follow
 	current_camera_zoom = stage_zoom if not _zoom_set_by_event else current_camera_zoom
+	preload("res://scripts/play/SongScriptPreload.gd").run(self, _preloaded_script_assets)
 	# With a negative audio offset the countdown visuals run on a later clock than the sounds: start a bit earlier
 	# so the first visual step (beat -4) still happens. With offset >= 0 this is the same as before.
 	song_time = -conductor.beat_length_ms * 5.0 - maxf(0.0, -GlobalAudio.latency_ms())
@@ -283,6 +305,8 @@ func _ready() -> void:
 	_hide_startup_cover()
 
 var _zoom_set_by_event := false
+var _initial_camera_events: Array = []
+var _preloaded_script_assets: Array = []
 
 ## Countdown.performCountdown: scripts may cancel onCountdownStart to play a cutscene first, then call
 ## PlayState.startCountdown() / Countdown.performCountdown() when it is over.
@@ -877,10 +901,13 @@ func _hx_create_except_characters() -> void:
 	hx_scripts = saved
 
 func _hx(callback: String, ev := {}) -> Dictionary:
-	if hx_scripts.is_empty() and note_kinds.is_empty():
+	# SongEventRegistry.callEvent: scripted song events receive the same lifecycle callbacks
+	# (CameraPanel creates its camera in onCountdownStart).
+	var evs: Array = []
+	for e in song_event_scripts.values():
+		if e != null: evs.append(e)
+	if hx_scripts.is_empty() and note_kinds.is_empty() and evs.is_empty():
 		return ev
-	if note_kinds.is_empty():
-		return HxBridge.dispatch(hx_scripts, callback, ev)
 	# note events go only to the note's own kind script (NoteKindManager.callEvent)
 	var kinds: Array = []
 	if ev.has("note") and ev["note"] is Dictionary:
@@ -888,7 +915,7 @@ func _hx(callback: String, ev := {}) -> Dictionary:
 		if k: kinds.append(k.inst)
 	else:
 		for k in note_kinds.values(): kinds.append(k.inst)
-	var lst := hx_scripts.slice(0, _hx_kinds_at) + kinds + hx_scripts.slice(_hx_kinds_at)
+	var lst := hx_scripts.slice(0, _hx_kinds_at) + evs + kinds + hx_scripts.slice(_hx_kinds_at)
 	return HxBridge.dispatch(lst, callback, ev)
 
 func _no_anim(n: SongNoteData) -> bool:
@@ -915,6 +942,7 @@ func note_scoreable(n: SongNoteData) -> bool:
 	return k == null or bool(k.scoreable)
 
 func _exit_tree() -> void:
+	_clear_panel_cameras()
 	if HxApi.play_state == self:
 		if hx_scripts.size() > _hx_module_count:
 			HxBridge.dispatch(hx_scripts.slice(_hx_module_count), "onDestroy", {})
@@ -1033,7 +1061,21 @@ func _init_hud() -> void:
 	score_label.size = Vector2(400, 24)
 	score_label.z_index = 850
 	hud.add_child(score_label)
+	botplay_label = Label.new()
+	botplay_label.name = "BotplayLabel"
+	botplay_label.text = "BOTPLAY"
+	botplay_label.add_theme_font_override("font", Paths.font())
+	botplay_label.add_theme_font_size_override("font_size", 64)
+	botplay_label.add_theme_color_override("font_color", Color.WHITE)
+	botplay_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	botplay_label.add_theme_constant_override("outline_size", 8)
+	botplay_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	botplay_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	botplay_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	botplay_label.z_index = 870
+	hud.add_child(botplay_label)
 	_layout_hud()
+	refresh_botplay_label()
 
 	popup_root = Node2D.new()
 	popup_root.z_index = 900
@@ -1093,8 +1135,9 @@ func _layout_hud() -> void:
 		player_strumline.position = Vector2(vs.x / 2.0 + STRUMLINE_X_OFFSET, y)
 		opponent_strumline.position = Vector2(STRUMLINE_X_OFFSET, y)
 		if Save.is_pc():
-			# PC: mirror the player's distance from the right edge onto the opponent's left edge.
-			opponent_strumline.position.x = vs.x - (player_strumline.position.x + player_strumline.get_width())
+			# PC: keep the opponent at its v27 position and mirror that left margin for the player.
+			# Split strumline and centered notes override the player's x in _apply_strumline_options().
+			player_strumline.position.x = vs.x - STRUMLINE_X_OFFSET - player_strumline.get_width()
 	_apply_strumline_options(vs)
 	var health_down := downscroll or arrows_layout
 	var bar_size := health_bar_bg.frame_size()
@@ -1105,6 +1148,11 @@ func _layout_hud() -> void:
 		score_label.position = health_bar_bg.position + Vector2(bar_size.x - 400, 30)
 	if coolhud:
 		coolhud.layout_lines()
+	if botplay_label:
+		botplay_label.size = Vector2(vs.x, 80.0)
+		# Below the center, between the strumlines and the health bar in both scroll directions.
+		# Notes are drawn above the label, including in centered mobile layouts.
+		botplay_label.position = Vector2(0.0, vs.y * 0.6 - botplay_label.size.y * 0.5)
 	_layout_subtitles()
 	if pause_button and hitbox:
 		var ps := pause_button.get_size()
@@ -1155,6 +1203,7 @@ func _init_audio() -> void:
 		if p != "":
 			var a := AudioStreamPlayer.new()
 			a.stream = Paths.audio(p)
+			a.set_meta("vocal_path", Paths.real_path(p))
 			add_child(a)
 			player_voices.append(a)
 	for id in metadata.get_opponent_vocal_ids():
@@ -1162,6 +1211,7 @@ func _init_audio() -> void:
 		if p != "":
 			var a := AudioStreamPlayer.new()
 			a.stream = Paths.audio(p)
+			a.set_meta("vocal_path", Paths.real_path(p))
 			add_child(a)
 			opponent_voices.append(a)
 	if OS.get_cmdline_user_args().has("--vocallog"):
@@ -1186,6 +1236,7 @@ func _init_notes() -> void:
 	player_strumline.set_notes(player_notes)
 	opponent_strumline.set_notes(opponent_notes)
 	tallies["total"] = player_notes.size()
+	_init_auto_vocals()
 
 func _init_controls() -> void:
 	controls_layer = CanvasLayer.new()
@@ -1219,6 +1270,9 @@ func _init_controls() -> void:
 func _process(delta: float) -> void:
 	if _loading_song:
 		return
+	if not paused and botplay and botplay_label != null:
+		_botplay_sine = fmod(_botplay_sine + 180.0 * delta, 360.0)
+	refresh_botplay_label()
 	_crumb_age += delta
 	if _crumb_age < 20.0:
 		_crumb_hb += delta
@@ -1307,6 +1361,7 @@ func _process(delta: float) -> void:
 		HxShims.MiddleNoteAlign.apply(self)
 
 	_process_events(pos)
+	_update_auto_vocals(pos)
 	if botplay:
 		_process_botplay(pos)
 	_process_opponent_notes(pos)
@@ -1407,6 +1462,7 @@ func _start_song() -> void:
 	starting = false
 	song_started = true
 	song_time = 0.0
+	_auto_vocal_state = -1
 	inst.play()
 	for v in player_voices + opponent_voices:
 		v.play()
@@ -1478,6 +1534,11 @@ func _on_beat(beat: int) -> void:
 
 # ================================================================== events
 func _process_events(pos: float) -> void:
+	if pos >= 0.0 and not _initial_camera_events.is_empty():
+		if HxShims.SongSequenceShim.ran_before_song:
+			for initial in _initial_camera_events:
+				_handle_event(initial)
+		_initial_camera_events.clear()
 	while event_index < events.size() and (events[event_index] as SongEventData).time <= pos:
 		var e: SongEventData = events[event_index]
 		event_index += 1
@@ -1690,6 +1751,7 @@ func _update_camera(delta: float) -> void:
 	if _shake_time > 0.0:
 		_shake_time -= delta
 		world.position += Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake_intensity * vs
+	_update_panel_cameras(delta)
 	# HUD zoom & rotation around the screen center (camHUD.zoom / camHUD.angle)
 	if hud_layer:
 		var h_rad := deg_to_rad(hud_angle)
@@ -1997,9 +2059,128 @@ func _combo_break() -> void:
 	if best >= 0:
 		gf.play_special("drop" + str(best))
 
-func _set_player_vocals(on: bool) -> void:
+func _vocal_file_size(path: String) -> int:
+	if not FileAccess.file_exists(path):
+		return -1
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return -1
+	return f.get_length()
+
+func _same_vocal_file(a: AudioStreamPlayer, b: AudioStreamPlayer) -> bool:
+	if a.stream == b.stream:
+		return true
+	var pa := str(a.get_meta("vocal_path", ""))
+	var pb := str(b.get_meta("vocal_path", ""))
+	if pa == "" or pb == "":
+		return false
+	if pa.simplify_path() == pb.simplify_path():
+		return true
+	# Mods may copy the same mixed track under both characters' file names.
+	if not is_equal_approx(a.stream.get_length(), b.stream.get_length()):
+		return false
+	var size := _vocal_file_size(pa)
+	if size > 0 and size == _vocal_file_size(pb):
+		var hash := FileAccess.get_md5(pa)
+		return hash != "" and hash == FileAccess.get_md5(pb)
+	return false
+
+func _init_auto_vocals() -> void:
+	var opponents: Array = []
+	for o in opponent_voices:
+		if is_instance_valid(o) and o.stream != null:
+			opponents.append(o)
+	_has_shared_vocals = false
 	for v in player_voices:
-		v.volume_db = 0.0 if on else -80.0
+		var shared := false
+		if is_instance_valid(v) and v.stream != null:
+			if opponents.is_empty():
+				shared = true
+			else:
+				for o in opponents:
+					if _same_vocal_file(v, o):
+						shared = true
+						break
+		v.set_meta("shared_vocal", shared)
+		_has_shared_vocals = _has_shared_vocals or shared
+
+	_opponent_vocal_starts.clear()
+	_opponent_vocal_ends.clear()
+	if _has_shared_vocals:
+		# Chart notes are already in song milliseconds; BPM and scroll speed do not change these times.
+		var windows: Array = []
+		for n in opponent_notes:
+			windows.append([n.time - OPPONENT_VOCAL_PRE_MS, n.time + maxf(0.0, n.length) + OPPONENT_VOCAL_POST_MS])
+		windows.sort_custom(func(a, b): return a[0] < b[0])
+		for w in windows:
+			var last := _opponent_vocal_ends.size() - 1
+			if last >= 0 and float(w[0]) <= _opponent_vocal_ends[last] + OPPONENT_VOCAL_MERGE_MS:
+				_opponent_vocal_ends[last] = maxf(_opponent_vocal_ends[last], float(w[1]))
+			else:
+				_opponent_vocal_starts.append(float(w[0]))
+				_opponent_vocal_ends.append(float(w[1]))
+	if OS.get_cmdline_user_args().has("--vocallog"):
+		print("[vocals] ", song_id, " mode=", Save.mute_vocals_on_miss, " shared=", _has_shared_vocals,
+			" opponent windows=", _opponent_vocal_starts.size())
+
+func _in_opponent_vocal_window(pos: float) -> bool:
+	var i := _opponent_vocal_starts.bsearch(pos, false) - 1
+	return i >= 0 and pos <= _opponent_vocal_ends[i]
+
+func mark_script_vocal_volume(v: AudioStreamPlayer) -> void:
+	if is_instance_valid(v) and player_voices.has(v):
+		v.set_meta("vocal_script_override", true)
+
+func _vocal_script_controlled(v: AudioStreamPlayer) -> bool:
+	if bool(v.get_meta("vocal_script_override", false)):
+		return true
+	var expected := float(v.get_meta("vocal_engine_db", 0.0))
+	return not is_equal_approx(v.volume_db, expected)
+
+func _apply_vocal_volume(v: AudioStreamPlayer, db: float) -> void:
+	v.volume_db = db
+	if _has_shared_vocals:
+		v.set_meta("vocal_engine_db", v.volume_db)
+	if v.has_meta("vocal_script_override"):
+		v.set_meta("vocal_script_override", false)
+
+func _update_auto_vocals(pos: float) -> void:
+	var mode := str(Save.mute_vocals_on_miss)
+	if mode != _auto_vocal_mode:
+		_auto_vocal_mode = mode
+		_auto_vocal_state = -1
+	if mode != "auto" or not _has_shared_vocals or song_ended or game_over:
+		return
+	# Binary search on absolute song time also handles forward and backward seeks.
+	var singing := _in_opponent_vocal_window(pos)
+	var state := 1 if singing else 0
+	if state == _auto_vocal_state:
+		return
+	_auto_vocal_state = state
+	if not _missed_player_vocals:
+		return
+	for v in player_voices:
+		if is_instance_valid(v) and bool(v.get_meta("shared_vocal", false)) and not _vocal_script_controlled(v):
+			_apply_vocal_volume(v, 0.0 if singing else -80.0)
+
+func _set_player_vocals(on: bool) -> void:
+	var mode := str(Save.mute_vocals_on_miss)
+	# Mutes come only from misses. Leave the current volume (including script changes) untouched when disabled.
+	_missed_player_vocals = not on
+	if not on and mode == "off":
+		return
+	var singing := mode == "auto" and _has_shared_vocals and _in_opponent_vocal_window(conductor.song_position)
+	if mode == "auto" and _has_shared_vocals:
+		_auto_vocal_mode = mode
+		_auto_vocal_state = 1 if singing else 0
+	for v in player_voices:
+		if not on and mode == "auto" and bool(v.get_meta("shared_vocal", false)) and _vocal_script_controlled(v):
+			# Do not override an explicit script volume on a shared track in Auto.
+			continue
+		if on:
+			_apply_vocal_volume(v, 0.0)
+		else:
+			_apply_vocal_volume(v, 0.0 if singing and bool(v.get_meta("shared_vocal", false)) else -80.0)
 
 # ================================================================== popups
 func _popup_rating(judgement: String) -> void:
@@ -2181,7 +2362,10 @@ func _notification(what: int) -> void:
 		if game_over:
 			_exit_to_menu()
 		elif paused and pause_menu:
-			_resume()
+			if pause_menu.in_song_options:
+				pause_menu.close_song_options()
+			else:
+				_resume()
 		else:
 			_pause()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
@@ -2280,6 +2464,7 @@ func _pause() -> void:
 		key_held[i] = false
 	_set_tweens_paused(true)
 	pause_menu = PauseMenu.new()
+	pause_menu.play = self
 	pause_layer.add_child(pause_menu)
 	pause_menu.setup(metadata.song_name, difficulty, death_counter)
 	pause_menu.resume_requested.connect(_resume)
@@ -2352,6 +2537,98 @@ func _restart() -> void:
 	p["hx_retry"] = true
 	Transition.switch_state("res://scripts/play/PlayState.gd", p)
 
+## Difficulties for this song, including erect/nightmare, without switching playable-character mixes.
+func song_difficulty_choices() -> Array:
+	var choices: Array = []
+	if song == null:
+		return choices
+	var vars: Array = [variation]
+	var playable := song.playable_variations()
+	if variation == "default" or variation == "erect":
+		for v in ["default", "erect"]:
+			if not vars.has(v) and playable.has(v):
+				vars.append(v)
+	for v in vars:
+		for d in song.list_difficulties(v):
+			var exists := false
+			for c in choices:
+				if str(c["difficulty"]) == str(d):
+					exists = true
+					break
+			if not exists:
+				choices.append({"difficulty": str(d), "variation": str(v)})
+	var order := ["easy", "normal", "hard", "erect", "nightmare"]
+	choices.sort_custom(func(a, b):
+		var ia := order.find(a["difficulty"])
+		var ib := order.find(b["difficulty"])
+		if ia < 0: ia = order.size()
+		if ib < 0: ib = order.size()
+		if ia == ib:
+			return str(a["difficulty"]) < str(b["difficulty"])
+		return ia < ib)
+	var has_current := false
+	for c in choices:
+		if str(c["difficulty"]) == difficulty:
+			has_current = true
+	if not has_current:
+		choices.append({"difficulty": difficulty, "variation": variation})
+	return choices
+
+func change_difficulty(choice: Dictionary) -> void:
+	if Transition.busy:
+		return
+	var next_diff := str(choice.get("difficulty", difficulty))
+	var next_var := str(choice.get("variation", variation))
+	if song_subtitles:
+		song_subtitles.clear()
+	var p := params.duplicate()
+	p["difficulty"] = next_diff
+	p["variation"] = next_var
+	p["hx_retry"] = true
+	# V-Slice resets the campaign score when the difficulty changes during a story week.
+	if bool(p.get("story", false)) and next_diff != difficulty:
+		p["campaign_score"] = 0
+	if p.has("botplay") or botplay != load("res://scripts/core/Main.gd").botplay:
+		p["botplay"] = botplay
+	Paths.crumb("difficulty change " + difficulty + " -> " + next_diff)
+	Transition.switch_state("res://scripts/play/PlayState.gd", p)
+
+func set_botplay(on: bool) -> void:
+	DebugConsole.set_botplay(self, on)
+
+func refresh_botplay_label() -> void:
+	if botplay_label == null or not is_instance_valid(botplay_label):
+		return
+	botplay_label.visible = botplay and not _end_done and not game_over
+	if botplay_label.visible:
+		# Psych: alpha = 1 - sin(PI * botplaySine / 180), which ranges from 0 to 2.
+		# Normalize the wave and scale it so the label stays translucent.
+		var psych_alpha := 1.0 - sin(PI * _botplay_sine / 180.0)
+		botplay_label.modulate.a = 0.6 * clampf(psych_alpha, 0.0, 1.0)
+
+func change_pause_vocal_mode(mode: String) -> void:
+	Save.mute_vocals_on_miss = Save.normalize_mute_vocals(mode)
+	Save.save_settings()
+	if Save.mute_vocals_on_miss == "auto":
+		_init_auto_vocals()
+	var singing := _in_opponent_vocal_window(conductor.song_position)
+	_auto_vocal_mode = Save.mute_vocals_on_miss
+	_auto_vocal_state = 1 if singing else 0
+	if not _missed_player_vocals or song_ended or game_over:
+		return
+	for v in player_voices:
+		if not is_instance_valid(v):
+			continue
+		if bool(v.get_meta("vocal_script_override", false)):
+			continue
+		if _has_shared_vocals:
+			if _vocal_script_controlled(v):
+				continue
+		elif not is_zero_approx(v.volume_db) and not is_equal_approx(v.volume_db, -80.0):
+			continue
+		var audible := Save.mute_vocals_on_miss == "off" or (Save.mute_vocals_on_miss == "auto" and singing and bool(v.get_meta("shared_vocal", false)))
+		_apply_vocal_volume(v, 0.0 if audible else -80.0)
+
 func _exit_to_menu() -> void:
 	death_counter = 0
 	GlobalAudio.play_menu_music()
@@ -2389,6 +2666,7 @@ func _end_song(force := false) -> void:
 			Paths.crumb("song end held by a script (ending cutscene)")
 			return
 	_end_done = true
+	refresh_botplay_label()
 	DebugConsole.notify_event("songend")
 	if song_subtitles: song_subtitles.clear()
 	inst.stop()
@@ -2433,6 +2711,7 @@ func _end_song(force := false) -> void:
 # ================================================================== game over (GameOverSubState)
 func _start_game_over() -> void:
 	game_over = true
+	refresh_botplay_label()
 	DebugConsole.notify_event("songdeath")
 	if song_subtitles: song_subtitles.clear()
 	_hx("onGameOver")
@@ -2517,3 +2796,210 @@ func hx_get_camera_follow_point_shim():
 	if _hx_follow_point_shim == null:
 		_hx_follow_point_shim = HxShims.VecShim.bind(self, "cam_follow")
 	return _hx_follow_point_shim
+
+
+# ================================================================== extra game cameras (FunkinCamera panels)
+## X-Pansion CameraPanel: a FunkinCamera inserted above camGame. It is a screen rectangle that
+## redraws the stage with its own scroll/zoom. The stage here is already offset by the main camera
+## scroll, so the panel renders a visual copy of the stage, repositioned for the panel scroll.
+var _panel_cams: Array = []  # [{cam, holder, vp, copy, bg}]
+
+func hx_panel_camera_added(cam) -> void:
+	for e in _panel_cams:
+		if e.cam == cam:
+			return
+	var holder := Control.new()
+	holder.name = "PanelCamera"
+	holder.clip_contents = true
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(holder)
+	# Above the stage (default canvas), below the HUD (CanvasLayer 1).
+	if hud_layer != null and is_instance_valid(hud_layer):
+		move_child(holder, hud_layer.get_index())
+	var bg := ColorRect.new()
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	holder.add_child(bg)
+	var vp := SubViewport.new()
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.handle_input_locally = false
+	holder.add_child(vp)
+	var tex := TextureRect.new()
+	tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tex.texture = vp.get_texture()
+	holder.add_child(tex)
+	_panel_cams.append({"cam": cam, "holder": holder, "vp": vp, "copy": null, "bg": bg, "tex": tex})
+
+func hx_panel_camera_removed(cam) -> void:
+	for i in range(_panel_cams.size() - 1, -1, -1):
+		var e = _panel_cams[i]
+		if e.cam == cam:
+			if is_instance_valid(e.holder): e.holder.queue_free()
+			_panel_cams.remove_at(i)
+
+func _clear_panel_cameras() -> void:
+	for e in _panel_cams:
+		if is_instance_valid(e.holder): e.holder.queue_free()
+	_panel_cams.clear()
+	var flxg = HxApi.flxg
+	if flxg != null and flxg._cam_mgr != null:
+		var lst: Array = flxg._cam_mgr.list
+		for i in range(lst.size() - 1, -1, -1):
+			if lst[i] is HxApi.PanelCameraShim:
+				lst.remove_at(i)
+
+func _panel_prepare_copy(n: Node) -> void:
+	n.process_mode = Node.PROCESS_MODE_DISABLED
+	if n.has_meta("hx_shim"):
+		n.remove_meta("hx_shim")
+	if n is FunkinSprite:
+		n._injected_atlases.clear()
+		n._attached_elements.clear()
+	for c in n.get_children():
+		_panel_prepare_copy(c)
+
+func _panel_rebuild_copy(e: Dictionary) -> void:
+	if e.copy != null and is_instance_valid(e.copy):
+		e.copy.queue_free()
+	e.copy = null
+	if stage == null or not is_instance_valid(stage):
+		return
+	var copy: Node = stage.duplicate(Node.DUPLICATE_SCRIPTS | Node.DUPLICATE_GROUPS)
+	_panel_prepare_copy(copy)
+	e.vp.add_child(copy)
+	e.copy = copy
+
+func _panel_structure_matches(src: Node, dst: Node) -> bool:
+	if src.get_child_count() != dst.get_child_count():
+		return false
+	for i in src.get_child_count():
+		if not _panel_structure_matches(src.get_child(i), dst.get_child(i)):
+			return false
+	return true
+
+func _panel_scrolled_nodes() -> Dictionary:
+	var out := {}
+	if stage == null: return out
+	for o in stage.world_objects:
+		if not is_instance_valid(o): continue
+		if o is HxGroupNode:
+			for c in o.get_children():
+				if c is FunkinSprite: out[c] = true
+		else:
+			out[o] = true
+	return out
+
+const _PANEL_DRAW_PROPS := ["tile_size", "tile_scroll", "flx_graphic_size", "flx_hb_scale", "centered", "flip_width", "apply_stage_matrix", "stage_matrix", "content_shift", "flx_label_shift", "stage_prop_hitbox", "stage_prop_hitbox_scale", "script_hitbox", "script_hitbox_scale"]
+
+func _panel_sync(src: Node, dst: Node, panel_scroll: Vector2, scrolled: Dictionary) -> void:
+	if src is CanvasItem and dst is CanvasItem:
+		dst.visible = src.visible
+		dst.modulate = src.modulate
+		dst.self_modulate = src.self_modulate
+		dst.z_index = src.z_index
+		dst.z_as_relative = src.z_as_relative
+		dst.show_behind_parent = src.show_behind_parent
+		if src.material != dst.material:
+			dst.material = src.material
+	if src is Node2D and dst is Node2D:
+		dst.rotation = src.rotation
+		dst.scale = src.scale
+		dst.skew = src.skew
+		dst.position = src.position
+	if src is FunkinSprite and dst is FunkinSprite:
+		if scrolled.has(src):
+			dst.position = src.world_pos + panel_scroll * (Vector2.ONE - src.scroll_factor)
+		var changed: bool = dst.frame_index != src.frame_index or dst.cur_anim_name != src.cur_anim_name or dst.flip_x != src.flip_x or dst.flip_y != src.flip_y or dst.offset != src.offset or dst.tint != src.tint
+		dst.cur_anim = src.cur_anim
+		dst.cur_anim_name = src.cur_anim_name
+		dst.frame_index = src.frame_index
+		dst.offset = src.offset
+		dst.flip_x = src.flip_x
+		dst.flip_y = src.flip_y
+		dst.tint = src.tint
+		dst.static_frame = src.static_frame
+		dst.tex_override = src.tex_override
+		dst.scroll_factor = src.scroll_factor
+		dst.world_pos = src.world_pos
+		# Godot's duplicate() does not copy all script variables. Without these, Animate atlas
+		# characters lose content_shift and are drawn away from their position (Whitty floated).
+		for prop in _PANEL_DRAW_PROPS:
+			var value = src.get(prop)
+			var old = dst.get(prop)
+			if typeof(value) != typeof(old) or value != old:
+				dst.set(prop, value)
+				changed = true
+		if src._animate != dst._animate:
+			dst._animate = src._animate
+			changed = true
+		if src.clip_obj != dst.clip_obj:
+			dst.clip_obj = src.clip_obj
+			changed = true
+		if src is Character and dst is Character:
+			if dst.base_size != src.base_size:
+				dst.base_size = src.base_size
+				changed = true
+		if src._cg != null and is_instance_valid(src._cg) and src._cg.visible:
+			if dst._cg == null or not is_instance_valid(dst._cg) or not dst._cg.visible or dst._cg.material != src._cg.material:
+				dst.set_canvas_group_material(src._cg.material)
+				changed = true
+		elif dst._cg != null and is_instance_valid(dst._cg) and dst._cg.visible:
+			dst.set_canvas_group_material(null)
+			dst.material = src.material
+			changed = true
+		if changed:
+			dst.queue_redraw()
+			if dst._cg_draw != null and is_instance_valid(dst._cg_draw):
+				dst._cg_draw.queue_redraw()
+	var n := mini(src.get_child_count(), dst.get_child_count())
+	for i in n:
+		_panel_sync(src.get_child(i), dst.get_child(i), panel_scroll, scrolled)
+
+func _update_panel_cameras(delta: float = 0.0) -> void:
+	if _panel_cams.is_empty():
+		return
+	var scrolled := _panel_scrolled_nodes()
+	for e in _panel_cams:
+		var cam = e.cam
+		var holder: Control = e.holder
+		if not is_instance_valid(holder):
+			continue
+		var w := maxf(1.0, float(cam.pw))
+		var h := maxf(1.0, float(cam.ph))
+		holder.position = Vector2(cam.px, cam.py)
+		holder.size = Vector2(w, h)
+		holder.visible = cam.pvisible and cam.px + w > 0.0 and cam.py + h > 0.0
+		holder.modulate.a = cam.palpha
+		holder.z_index = 3500
+		var bg: ColorRect = e.bg
+		bg.color = HxApi.color_from_argb(cam.pbg)
+		var vp: SubViewport = e.vp
+		var want := Vector2i(int(round(w)), int(round(h)))
+		if vp.size != want:
+			vp.size = want
+		var tex: TextureRect = e.tex
+		tex.position = Vector2.ZERO
+		tex.size = Vector2(w, h)
+		# Flixel cameras update their follow scroll even while off screen.
+		cam.update_follow(delta)
+		if not holder.visible:
+			continue
+		if e.copy == null or not is_instance_valid(e.copy) or stage == null or not _panel_structure_matches(stage, e.copy):
+			_panel_rebuild_copy(e)
+		if e.copy == null:
+			continue
+		var scroll: Vector2 = cam.pscroll
+		var z := float(cam.pzoom)
+		var vs := Vector2(w, h)
+		var copy: Node2D = e.copy
+		_panel_sync(stage, copy, scroll, scrolled)
+		# Synchronising copies the stage's own transform onto the root, so apply the camera afterwards.
+		# Flixel zooms and rotates around the centre of this camera's view.
+		var angle := deg_to_rad(float(cam.pangle))
+		var origin := vs / 2.0 * (1.0 - z) - z * scroll
+		if absf(angle) > 0.0001:
+			origin = vs / 2.0 + (origin - vs / 2.0).rotated(angle)
+		var camera_xf := Transform2D(angle, Vector2(z, z), 0.0, origin)
+		copy.transform = camera_xf * Transform2D(stage.rotation, stage.scale, stage.skew, stage.position)

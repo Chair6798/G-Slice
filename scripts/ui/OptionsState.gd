@@ -522,6 +522,14 @@ func _build_core_prefs() -> void:
 			"selectable": true,
 		},
 		{
+			"id": "mute_vocals_on_miss",
+			"name": "Mute Vocals on Miss",
+			"desc": "Auto keeps a shared vocal track audible while the opponent sings. Turn off for mods that mix both singers into one track.",
+			"type": "enum",
+			"is_mod": false,
+			"selectable": true,
+		},
+		{
 			"id": "controls_scheme",
 			"name": "Controls Scheme",
 			"desc": "Choose the mobile touch layout: Arrows (V-Slice default) or Four Lanes.",
@@ -1289,6 +1297,8 @@ func _pref_value_text(item: Dictionary) -> String:
 	var key := str(item["id"])
 	if key == "controls_scheme":
 		return str(Save.controls_scheme)
+	if key == "mute_vocals_on_miss":
+		return Save.normalize_mute_vocals(Save.mute_vocals_on_miss).capitalize()
 	if key == "split_gap":
 		return "%d px" % int(round(Save.split_gap))
 	if key == "audio_offset_ms":
@@ -1439,6 +1449,10 @@ func _change_pref(index: int, dir: int) -> void:
 	var v = Save.get(key)
 	if v is bool:
 		Save.set(key, not v)
+	elif key == "mute_vocals_on_miss":
+		var modes: Array = Save.MUTE_VOCALS_MODES
+		var current: int = modes.find(Save.normalize_mute_vocals(v))
+		Save.mute_vocals_on_miss = str(modes[wrapi(current + (-1 if dir < 0 else 1), 0, modes.size())])
 	elif key == "controls_scheme":
 		Save.controls_scheme = "Four Lanes" if str(v) == "Arrows" else "Arrows"
 	elif key == "audio_offset_ms":
@@ -1802,6 +1816,10 @@ func _pref_choice_list(item: Dictionary) -> Array[Dictionary]:
 	if str(item.get("type", "")) != "enum":
 		return out
 	var key := str(item.get("id", ""))
+	if key == "mute_vocals_on_miss":
+		for mode in Save.MUTE_VOCALS_MODES:
+			out.append({"label": str(mode).capitalize(), "value": mode})
+		return out
 	if key == "controls_scheme":
 		out.append({"label": "Arrows", "value": "Arrows"})
 		out.append({"label": "Four Lanes", "value": "Four Lanes"})
@@ -1831,6 +1849,8 @@ func _pref_current_choice(item: Dictionary, choices: Array[Dictionary]) -> int:
 	match key:
 		"controls_scheme":
 			cur_val = str(Save.controls_scheme)
+		"mute_vocals_on_miss":
+			cur_val = Save.normalize_mute_vocals(Save.mute_vocals_on_miss)
 		"menu_bg":
 			cur_val = str(Save.menu_bg)
 		"menu_music":
@@ -2088,6 +2108,8 @@ func _apply_dropdown_choice(index: int, choice_idx: int) -> void:
 	match key:
 		"controls_scheme":
 			Save.controls_scheme = val
+		"mute_vocals_on_miss":
+			Save.mute_vocals_on_miss = Save.normalize_mute_vocals(val)
 		"menu_bg":
 			Save.menu_bg = val
 		"menu_music":

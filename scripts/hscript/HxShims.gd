@@ -113,7 +113,7 @@ static func install() -> void:
 	G.register_global("StageRegistry", StageRegistryShim.new())
 	G.register_class("FlxPoint", func(a): return VecShim.local(HxApi.arg(a, 0), HxApi.arg(a, 1)))
 	G.register_class("Sequence", func(a): return SequenceShim.create(a[0] if a.size() > 0 else [], a[1] if a.size() > 1 else true))
-	G.register_class("SongSequence", func(a): return SongSequenceShim.create(a[0] if a.size() > 0 else [], a[1] if a.size() > 1 else true))
+	G.register_class("SongSequence", func(a): return SongSequenceShim.create(a[0] if a.size() > 0 else [], a[1] if a.size() > 1 else 1.0, a[2] if a.size() > 2 else true))
 	G.register_class("FlxTiledSprite", func(a): return HxShims.make_tiled(a))
 	G.register_class("WiggleEffectRuntime", func(a): return ShaderShim.wiggle(a))
 	G.register_class("FlxTypedSpriteGroup", func(a): return HxShims.make_host("FlxTypedSpriteGroup", a))
@@ -171,6 +171,8 @@ static func make_host(base: String, args: Array) -> Object:
 		"FunkinSprite", "FlxSprite", "FlxAtlasSprite", "FlxAnimate", "FunkinAnimate", "Bopper":
 			var n := HxSpriteNode.new()
 			HxApi.track_node(n)
+			n.script_hitbox = true
+			n.script_hitbox_scale = Vector2.ONE
 			var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(n)
 			sh.atlas_mode = base != "FunkinSprite" and base != "FlxSprite" and base != "Bopper"
 			if base == "Bopper":
@@ -425,6 +427,16 @@ class GroupShim extends Shim:
 	func destroy() -> void: clear()
 	func reset(_x = 0.0, _y = 0.0) -> void: pass
 
+class GroupScaleVec extends VecShim:
+	var group: WeakRef
+	func _v() -> Vector2:
+		var g = group.get_ref() if group != null else null
+		return g._vis_scale if g != null else Vector2.ONE
+	func _w(v: Vector2) -> void:
+		var g = group.get_ref() if group != null else null
+		if g != null:
+			g.set_vis_scale(v)
+
 # ------------------------------------------------------------------ ABotVis (funkin.audio.visualize.ABotVis)
 class ABotVisShim extends GroupShim:
 	const BAR_COUNT := 7
@@ -472,6 +484,26 @@ class ABotVisShim extends GroupShim:
 			var sh: HxApi.SpriteShim = HxApi.SpriteShim.wrap(n)
 			hx_m_add(sh)
 			n.visible = false
+
+	var _vis_scale := Vector2.ONE
+	var _vis_scale_vec = null
+	## FlxTypedSpriteGroup.scale copies the group's scale to every member sprite.
+	func hx_get_scale():
+		if _vis_scale_vec == null:
+			_vis_scale_vec = HxShims.GroupScaleVec.new()
+			_vis_scale_vec.group = weakref(self)
+		return _vis_scale_vec
+	func hx_set_scale(v) -> void:
+		hx_get_scale().copyFrom(v)
+	func set_vis_scale(v: Vector2) -> void:
+		_vis_scale = v
+		for m in members:
+			var n := HxShims.node_of(m)
+			if n is FunkinSprite:
+				# The bars are Flixel sprites too: scale around each bar's centre.
+				n.script_hitbox = true
+				n.scale = v
+				n.queue_redraw()
 
 	func hx_get_snd(): return snd
 	func hx_set_snd(v) -> void:
@@ -1165,10 +1197,18 @@ class SoundObj extends Shim:
 	func hx_get_playing() -> bool: return player != null and is_instance_valid(player) and player.playing
 	func hx_get_isPlaying() -> bool: return hx_get_playing()
 	func hx_get_length() -> float: return player.stream.get_length() * 1000.0 if player and is_instance_valid(player) and player.stream else 0.0
+	func _mark_script_volume() -> void:
+		if player and is_instance_valid(player):
+			var ps = HxApi.play_state
+			if ps and is_instance_valid(ps) and ps.has_method("mark_script_vocal_volume"):
+				ps.mark_script_vocal_volume(player)
+
 	func hx_get_volume() -> float: return base_volume
 	func hx_set_volume(v) -> void:
 		base_volume = HxApi.num(v, 1.0)
-		if player and is_instance_valid(player): player.volume_db = linear_to_db(maxf(0.0001, base_volume))
+		if player and is_instance_valid(player):
+			_mark_script_volume()
+			player.volume_db = linear_to_db(maxf(0.0001, base_volume))
 	func hx_get_pitch() -> float: return player.pitch_scale if player and is_instance_valid(player) else 1.0
 	func hx_set_pitch(v) -> void:
 		if player and is_instance_valid(player): player.pitch_scale = clampf(HxApi.num(v, 1.0), 0.1, 4.0)
@@ -1176,11 +1216,13 @@ class SoundObj extends Shim:
 	func hx_set_onComplete(v) -> void: on_complete = v
 	func fadeOut(duration = 1.0, to = 0.0, cb = null) -> void:
 		if player and is_instance_valid(player):
+			_mark_script_volume()
 			var tw := player.create_tween()
 			tw.tween_property(player, "volume_db", linear_to_db(maxf(0.0001, HxApi.num(to))), maxf(0.01, HxApi.num(duration, 1.0)))
 			if cb != null: tw.tween_callback(func(): HxApi.call_any(cb, [null]))
 	func fadeIn(duration = 1.0, from = 0.0, to = 1.0, _cb = null) -> void:
 		if player and is_instance_valid(player):
+			_mark_script_volume()
 			player.volume_db = linear_to_db(maxf(0.0001, HxApi.num(from)))
 			player.create_tween().tween_property(player, "volume_db", linear_to_db(maxf(0.0001, HxApi.num(to, 1.0))), maxf(0.01, HxApi.num(duration, 1.0)))
 	func destroy() -> void:
@@ -1250,24 +1292,31 @@ class SequenceShim extends Shim:
 ## funkin.util.SongSequence: fires {time (seconds), callback} entries against Conductor.song_position (ms).
 class SongSequenceShim extends Shim:
 	static var active: Array = []
+	static var ran_before_song := false
 	var _entries: Array = []
 	var _next_idx := 0
 	var _running := true
 	var _completed := false
 	var _destroyed := false
 	var _start_time := 0.0
-	static func create(data, start := true) -> SongSequenceShim:
+	static func create(data, mult = 1.0, start = true) -> SongSequenceShim:
 		var s := SongSequenceShim.new()
 		var raw: Array = data if data is Array else []
 		var indexed: Array = []
+		# V-Slice: SongSequence(events, mult = 1, start = true). Older callers may pass a bool as the second argument.
+		var factor := 1.0
+		if mult is bool:
+			start = mult
+		elif mult != null:
+			factor = maxf(0.0, HxApi.num(mult, 1.0))
 		for i in raw.size():
 			var e = raw[i]
-			indexed.append({"time": HxApi.num(HxApi.read_any(e, "time")), "idx": i, "cb": HxApi.read_any(e, "callback")})
+			indexed.append({"time": HxApi.num(HxApi.read_any(e, "time")) * factor, "idx": i, "cb": HxApi.read_any(e, "callback")})
 		indexed.sort_custom(func(a, b):
 			if a["time"] == b["time"]: return a["idx"] < b["idx"]
 			return a["time"] < b["time"])
 		s._entries = indexed
-		s._running = bool(start)
+		s._running = bool(start) if start != null else true
 		s._completed = indexed.is_empty()
 		active.append(s)
 		return s
@@ -1278,9 +1327,11 @@ class SongSequenceShim extends Shim:
 				continue
 			while s._next_idx < s._entries.size():
 				var e: Dictionary = s._entries[s._next_idx]
-				if song_pos_ms < float(e["time"]) * 1000.0:
+				if song_pos_ms < float(e["time"]) * 1000.0 + s._start_time:
 					break
 				s._next_idx += 1
+				if float(e["time"]) * 1000.0 + s._start_time < 0.0:
+					ran_before_song = true
 				HxApi.call_any(e["cb"], [])
 				if s._destroyed or not s._running:
 					break
@@ -1292,25 +1343,30 @@ class SongSequenceShim extends Shim:
 			s._destroyed = true
 			s._running = false
 		active.clear()
+		ran_before_song = false
 	func hx_type_name() -> String: return "SongSequence"
-	func hx_get_running() -> bool: return _running
+	func hx_get_running() -> bool: return _running and not _completed
 	func hx_set_running(v) -> void:
-		if _destroyed: return
-		_running = bool(v)
+		if _destroyed or _completed: return
+		var value := bool(v)
+		if value != _running:
+			var ps = HxApi.play_state
+			if ps and is_instance_valid(ps):
+				_start_time = ps.conductor.song_position - _start_time
+			_running = value
 	func hx_get_completed() -> bool: return _completed
+	## SongSequence.startTime is an offset in milliseconds added to every event time.
+	## Setting it must not discard events with negative times (countdown events).
 	func hx_get_startTime() -> float: return _start_time
 	func hx_set_startTime(v) -> void:
 		_start_time = HxApi.num(v)
-		_next_idx = 0
-		while _next_idx < _entries.size() and float(_entries[_next_idx]["time"]) < _start_time:
-			_next_idx += 1
-		_completed = _next_idx >= _entries.size()
 	func hx_get_currentTime() -> float:
 		var ps = HxApi.play_state
 		return (ps.conductor.song_position / 1000.0) if ps and is_instance_valid(ps) else 0.0
 	func reset() -> void:
 		if _destroyed: return
-		hx_set_startTime(_start_time)
+		_next_idx = 0
+		_completed = _entries.is_empty()
 		_running = true
 	func destroy() -> void:
 		_destroyed = true
@@ -2151,15 +2207,41 @@ class StrumlineShim extends NodeShim:
 		var mems: Array = hx_get_members()
 		var i := int(HxApi.num(idx))
 		return mems[i] if i >= 0 and i < mems.size() else null
+	var _hold_src: Array = []
+	var _hold_list: Array = []
+	var _hold_src_size := -1
+
+	## V-Slice only exposes hold trails that have entered the render window and have not finished.
+	## Returning every hold of the whole chart made scripts that iterate this group slower every step.
 	func hx_get_holdNotes():
 		var mems: Array = []
 		var ps = HxApi.play_state
 		if ps and is_instance_valid(ps) and n:
 			var is_p := bool(n.get("is_player"))
 			var src: Array = ps.player_notes if is_p else ps.opponent_notes
-			for sn in src:
-				if sn.length > 0.0 and not sn.has_missed:
-					mems.append(ps._note_event(sn, is_p))
+			if _hold_src_size != src.size() or not is_same(_hold_src, src):
+				_hold_src = src
+				_hold_src_size = src.size()
+				_hold_list = []
+				for item in src:
+					if item.length > 0.0:
+						_hold_list.append(item)
+			var pos: float = ps.conductor.song_position
+			var distance := 2400.0
+			if n is Strumline and n.is_inside_tree():
+				distance = (n as Strumline).render_distance_ms()
+			for sn: SongNoteData in _hold_list:
+				if sn.has_missed:
+					continue
+				if sn.time > pos + distance:
+					continue
+				var end_time := sn.time + sn.length
+				if sn.has_been_hit:
+					if sn.hold_done or sn.hold_dropped or pos >= end_time:
+						continue
+				elif pos >= end_time + 300.0:
+					continue
+				mems.append(ps._note_event(sn, is_p))
 		return QuietShim.new("FlxTypedSpriteGroup").with({"members": mems, "length": mems.size()})
 	func hx_get_notes():
 		var mems: Array = []
@@ -2673,13 +2755,19 @@ class VocalsShim extends Shim:
 		var db := linear_to_db(maxf(0.0001, HxApi.num(val, 1.0)))
 		if ps and is_instance_valid(ps):
 			for pl in ps.player_voices + ps.opponent_voices:
-				if is_instance_valid(pl): pl.volume_db = db
+				if is_instance_valid(pl):
+					pl.volume_db = db
+					if ps.has_method("mark_script_vocal_volume"):
+						ps.mark_script_vocal_volume(pl)
 	func hx_get_playerVolume() -> float: return 1.0
 	func hx_set_playerVolume(val) -> void:
 		var db := linear_to_db(maxf(0.0001, HxApi.num(val, 1.0)))
 		if ps and is_instance_valid(ps):
 			for pl in ps.player_voices:
-				if is_instance_valid(pl): pl.volume_db = db
+				if is_instance_valid(pl):
+					pl.volume_db = db
+					if ps.has_method("mark_script_vocal_volume"):
+						ps.mark_script_vocal_volume(pl)
 	func hx_get_opponentVolume() -> float: return 1.0
 	func hx_set_opponentVolume(val) -> void:
 		var db := linear_to_db(maxf(0.0001, HxApi.num(val, 1.0)))
@@ -3495,8 +3583,9 @@ class TypeTextShim extends HxApi.TextShim:
 	func hx_get_sounds() -> Array: return sounds
 	func hx_set_sounds(v) -> void: sounds = v if v is Array else []
 	func resetText(txt = "") -> void:
-		_full_text = str(txt)
-		if _ok(): hx_set_text("")
+		_full_text = str(txt) if txt != null else ""
+		# FlxTypeText.resetText: the prefix stays visible, only the new text is typed after it.
+		if _ok(): hx_set_text(prefix)
 	func start(d = null, _force = false, _auto_erase = false, _skip_keys = null, cb = null) -> void:
 		if d != null: delay = HxApi.num(d, 0.05)
 		if cb != null: completeCallback = cb
@@ -3504,16 +3593,19 @@ class TypeTextShim extends HxApi.TextShim:
 		if not _ok(): return
 		var full := prefix + _full_text
 		var n := full.length()
-		if n == 0 or delay <= 0.0 or not t.is_inside_tree():
+		var from := 0 if bool(_force) else mini(prefix.length(), n)
+		if bool(_force) and _ok(): hx_set_text("")
+		if n == 0 or delay <= 0.0 or not t.is_inside_tree() or from >= n:
 			hx_set_text(full)
 			if completeCallback != null: _fire_cb(completeCallback)
 			return
+		if from > 0: hx_set_text(full.substr(0, from))
 		_tw = t.create_tween()
-		var dur := maxf(0.05, float(n) * delay)
+		var dur := maxf(0.05, float(n - from) * delay)
 		_tw.tween_method(func(k: int):
 			if _ok():
 				hx_set_text(full.substr(0, clampi(k, 0, n)))
-		, 0, n, dur)
+		, from, n, dur)
 		_tw.tween_callback(func():
 			if completeCallback != null: _fire_cb(completeCallback)
 		)
@@ -3930,8 +4022,20 @@ class LevelHost extends Shim:
 	func isUnlocked() -> bool: return true
 	func getBackgroundColor(): return str(_data().get("background", "#F9CF51"))
 	func buildProps(existing = null) -> Array:
+		# V-Slice updates existing props with the current level's data. G-Slice frees the previous week's props
+		# when changing weeks, so reuse existing props only when refreshing the same week.
 		if existing is Array and not (existing as Array).is_empty():
-			return existing
+			var reusable := true
+			for old in existing:
+				var n = HxShims.node_of(old)
+				if not is_instance_valid(n):
+					reusable = false
+					break
+				if (n as Node).is_queued_for_deletion() or not (n as Node).has_meta("hx_prop_level") or str((n as Node).get_meta("hx_prop_level")) != id:
+					reusable = false
+					break
+			if reusable:
+				return existing
 		var out: Array = []
 		var props = _data().get("props", [])
 		if props is Array:
@@ -3940,6 +4044,7 @@ class LevelHost extends Shim:
 				if not (pd is Dictionary): continue
 				var lp = LevelPropClass.build(pd)
 				if lp == null: continue
+				HxShims.node_of(lp).set_meta("hx_prop_level", id)
 				var off: Array = pd.get("offsets", [0, 0]) if pd.get("offsets", null) is Array else [0, 0]
 				lp.hx_set_x(HxApi.num(off[0]) + float(HxApi.tree().root.get_visible_rect().size.x) * 0.25 * i)
 				out.append(lp)

@@ -1359,7 +1359,13 @@ func _cmd_botplay(args: Array) -> bool:
 	else:
 		log_warn("Usage: botplay [0|1]")
 		return false
-	main_scr.botplay = val
+	set_botplay(ps, val)
+	log_cmd("Botplay: %s" % ("ON" if val else "OFF"))
+	return true
+
+## Session-only botplay, shared by the console and the pause menu.
+func set_botplay(ps: Node, val: bool) -> void:
+	load("res://scripts/core/Main.gd").botplay = val
 	if ps != null:
 		var was: bool = ps.botplay
 		ps.botplay = val
@@ -1368,8 +1374,8 @@ func _cmd_botplay(args: Array) -> bool:
 				if ps.key_held[i]:
 					ps.key_held[i] = false
 					ps._release(i)
-	log_cmd("Botplay: %s" % ("ON" if val else "OFF"))
-	return true
+		if ps.has_method("refresh_botplay_label"):
+			ps.refresh_botplay_label()
 
 func _cmd_fps(args: Array) -> bool:
 	if args.is_empty():

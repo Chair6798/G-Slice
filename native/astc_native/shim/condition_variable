@@ -1,0 +1,8 @@
+#pragma once
+#include <mutex>
+namespace std {
+struct condition_variable {
+  template <class L, class P> void wait(L&, P p) { (void)p; }
+  void notify_all() {} void notify_one() {}
+};
+}

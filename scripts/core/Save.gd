@@ -8,6 +8,20 @@ var cfg := ConfigFile.new()
 var controls_scheme := "Arrows"   # "Arrows" (V-Slice mobile default) or "Four Lanes"
 var downscroll := false
 var ghost_tapping := true
+## Mute player vocals on a miss: "auto", "on" (V-Slice), or "off".
+const MUTE_VOCALS_MODES := ["auto", "on", "off"]
+var mute_vocals_on_miss := "auto"
+
+static func normalize_mute_vocals(v: Variant) -> String:
+	# Old boolean saves: true was the previous default -> Auto; explicit false stays Off.
+	if v is bool:
+		return "auto" if v else "off"
+	if v is String:
+		var mode := str(v).to_lower()
+		if mode == "true": return "auto"
+		if mode == "false": return "off"
+		if mode in MUTE_VOCALS_MODES: return mode
+	return "auto"
 ## Audio offset (ms): how much later the sound is heard than the engine mixes it. Notes, judgements and
 ## menu beat animations are shifted by this. Godot's Android OpenSL driver is fixed at 44.1 kHz with
 ## 2x1024-frame buffers and reports no output latency (get_output_latency() == 0), so on Android the
@@ -62,6 +76,7 @@ func _ready() -> void:
 		controls_scheme = cfg.get_value("settings", "controls_scheme", controls_scheme)
 		downscroll = cfg.get_value("settings", "downscroll", downscroll)
 		ghost_tapping = cfg.get_value("settings", "ghost_tapping", ghost_tapping)
+		mute_vocals_on_miss = normalize_mute_vocals(cfg.get_value("settings", "mute_vocals_on_miss", "auto"))
 		audio_offset_ms = float(cfg.get_value("settings", "audio_offset_ms", audio_offset_ms))
 		show_hitbox_hints = cfg.get_value("settings", "show_hitbox_hints", show_hitbox_hints)
 		flashing_lights = cfg.get_value("settings", "flashing_lights", flashing_lights)
@@ -107,6 +122,7 @@ func save_settings() -> void:
 	cfg.set_value("settings", "controls_scheme", controls_scheme)
 	cfg.set_value("settings", "downscroll", downscroll)
 	cfg.set_value("settings", "ghost_tapping", ghost_tapping)
+	cfg.set_value("settings", "mute_vocals_on_miss", mute_vocals_on_miss)
 	cfg.set_value("settings", "audio_offset_ms", audio_offset_ms)
 	cfg.set_value("settings", "show_hitbox_hints", show_hitbox_hints)
 	cfg.set_value("settings", "flashing_lights", flashing_lights)
@@ -203,7 +219,7 @@ func set_level_score(level_id: String, diff: String, score: int) -> void:
 func use_touch() -> bool:
 	return force_touch_controls or OS.has_feature("mobile")
 
-## Desktop (PC) build: keyboard features (Controls menu, volume keys, mirrored opponent strumline).
+## Desktop (PC) build: keyboard features (Controls menu, volume keys, mirrored player strumline).
 static func is_pc() -> bool:
 	return OS.get_name() != "Android" and not OS.has_feature("mobile")
 
